@@ -10,6 +10,7 @@
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 
+#ifdef WAIMMORTAL_JAILED
 void MSHookMessageEx(Class _class, SEL message, IMP hook, IMP *old) {
     if (!_class || !message || !hook) {
         if (old) *old = NULL;
@@ -29,6 +30,7 @@ void MSHookMessageEx(Class _class, SEL message, IMP hook, IMP *old) {
         if (old) *old = prev;
     }
 }
+#endif
 
 struct rebindings_entry {
     struct waimmortal_rebinding *rebindings;

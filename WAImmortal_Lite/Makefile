@@ -7,7 +7,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = WAImmortalLite
 
-WAImmortalLite_FILES = Tweak.x
+WAImmortalLite_FILES = Tweak.x ../WAImmortal/JailedHook.m
 WAImmortalLite_CFLAGS = -fobjc-arc
 WAImmortalLite_FRAMEWORKS = UIKit Foundation CoreFoundation
 

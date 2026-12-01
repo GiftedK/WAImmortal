@@ -7,7 +7,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = WAImmortal
 
-WAImmortal_FILES = Tweak.x Settings.m
+WAImmortal_FILES = Tweak.x Settings.m JailedHook.m
 WAImmortal_CFLAGS = -fobjc-arc
 WAImmortal_FRAMEWORKS = UIKit Foundation CoreFoundation Photos AudioToolbox LocalAuthentication
 

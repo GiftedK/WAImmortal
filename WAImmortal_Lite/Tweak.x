@@ -3,9 +3,8 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
-#ifdef WAIMMORTAL_JAILED
 #import "../WAImmortal/JailedHook.h"
-#else
+#ifndef WAIMMORTAL_JAILED
 #include <substrate.h>
 #endif
 #include <sys/sysctl.h>
@@ -106,7 +105,9 @@ static void waimmortal_initSpoofConfig(void) {
                    [gDeviceMachine hasPrefix:@"iPad5,"]) {
             gNetworkOSVersion = @"15.8.8";
             gNetworkOSBuild = @"19H422";
-        } else if ([gDeviceMachine hasPrefix:@"iPhone10,"]) {
+        } else if ([gDeviceMachine hasPrefix:@"iPhone10,"] ||
+                   [gDeviceMachine isEqualToString:@"iPad6,11"] ||
+                   [gDeviceMachine isEqualToString:@"iPad6,12"]) {
             gNetworkOSVersion = @"16.7.16";
             gNetworkOSBuild = @"20H392";
         } else if ([gDeviceMachine hasPrefix:@"iPhone11,"]) {
@@ -513,12 +514,16 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         [cName containsString:@"Notice"] ||
         [cName containsString:@"Promotion"]) {
         if (waimmortal_viewContainsOSUpdateWarning(v, 0)) {
-            v.hidden = YES;
-            v.alpha = 0.0;
-            v.userInteractionEnabled = NO;
-            CGRect f = v.frame;
-            f.size.height = 0.0;
-            v.frame = f;
+            if (!v.hidden) {
+                v.hidden = YES;
+                v.alpha = 0.0;
+                v.userInteractionEnabled = NO;
+                CGRect f = v.frame;
+                if (f.size.height > 0.5f) {
+                    f.size.height = 0.0;
+                    v.frame = f;
+                }
+            }
             return;
         }
     }
@@ -536,13 +541,15 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if ([cName containsString:@"Banner"] ||
         [cName containsString:@"Notice"] ||
         [cName containsString:@"Promotion"]) {
-        if (waimmortal_viewContainsOSUpdateWarning(self, 0)) {
+        if (!self.hidden && waimmortal_viewContainsOSUpdateWarning(self, 0)) {
             self.hidden = YES;
             self.alpha = 0.0;
             self.userInteractionEnabled = NO;
             CGRect f = self.frame;
-            f.size.height = 0.0;
-            self.frame = f;
+            if (f.size.height > 0.5f) {
+                f.size.height = 0.0;
+                self.frame = f;
+            }
         }
     }
 }
@@ -554,7 +561,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 - (void)viewDidLayoutSubviews {
     %orig;
     NSString *cName = NSStringFromClass([self class]);
-    if ([cName containsString:@"ChatList"] && ![cName containsString:@"Conversation"]) {
+    if ([cName isEqualToString:@"WAChatListViewController"]) {
         waimmortal_scanAndHideOSUpdateBanner(self.view, 0);
     }
 }
@@ -714,6 +721,8 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         }
         NSLog(@"[WAImmortal-Lite] Successfully hooked symbol %s", name);
         hookFn(sym, replacement, orig);
+    } else {
+        NSLog(@"[WAImmortal-Lite] Symbol unavailable: %s", name);
     }
 }
 
@@ -723,40 +732,44 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         if ([bundleID hasSuffix:@"Extension"]) {
             return;
         }
-        NSLog(@"[WAImmortal-Lite] Initializing v1.2.2 lightweight dual-layer bypass...");
+        NSLog(@"[WAImmortal-Lite] Initializing v1.2.3 lightweight dual-layer bypass...");
         waimmortal_initSpoofConfig();
         waimmortal_prepareSystemVersionSnapshot();
 
         NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
         NSString *sharedModulesPath = [bundlePath stringByAppendingPathComponent:@"Frameworks/SharedModules.framework/SharedModules"];
-        dlopen([sharedModulesPath UTF8String], RTLD_LAZY);
+        if (!dlopen([sharedModulesPath UTF8String], RTLD_LAZY)) {
+            NSLog(@"[WAImmortal-Lite] SharedModules could not be loaded: %s", dlerror());
+        }
 
         waimmortal_installClientPayloadHooks();
+
+        _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
+        _orig_sysctl = (int (*)(int *, u_int, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctl");
+        _orig_CFPropertyListCreateWithData = (CFPropertyListRef (*)(CFAllocatorRef, CFDataRef, CFOptionFlags, CFPropertyListFormat *, CFErrorRef *))dlsym(RTLD_NEXT, "CFPropertyListCreateWithData");
+        _orig_fopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen");
+        _orig_CFReadStreamCreateWithFile = (CFReadStreamRef (*)(CFAllocatorRef, CFURLRef))dlsym(RTLD_NEXT, "CFReadStreamCreateWithFile");
 
 #ifdef WAIMMORTAL_JAILED
         WAHookFnPtr dynMSHook = (WAHookFnPtr)dlsym(RTLD_DEFAULT, "MSHookFunction");
         if (dynMSHook) {
-            dynMSHook((void *)&sysctlbyname, (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname);
-            dynMSHook((void *)&sysctl, (void *)&_new_sysctl, (void **)&_orig_sysctl);
-            dynMSHook((void *)&CFPropertyListCreateWithData, (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData);
-            if (gSystemVersionSnapshotPath) {
-                dynMSHook((void *)&fopen, (void *)&_new_fopen, (void **)&_orig_fopen);
-                dynMSHook((void *)&CFReadStreamCreateWithFile, (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile);
-            }
+            struct waimmortal_rebinding cRebindings[] = {
+                {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
+                {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
+                {"CFPropertyListCreateWithData", (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData},
+                {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+                {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+                {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
+                {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL}
+            };
+            waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
             safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, dynMSHook);
             safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, dynMSHook);
             safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, dynMSHook);
-            safelyHookSymbolOnce("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, dynMSHook);
-            safelyHookSymbolOnce("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, dynMSHook);
             safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, dynMSHook);
             safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_NoOp, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, dynMSHook);
             safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_NoOpWithCompletion, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, dynMSHook);
         } else {
-            _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
-            _orig_sysctl = (int (*)(int *, u_int, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctl");
-            _orig_CFPropertyListCreateWithData = (CFPropertyListRef (*)(CFAllocatorRef, CFDataRef, CFOptionFlags, CFPropertyListFormat *, CFErrorRef *))dlsym(RTLD_NEXT, "CFPropertyListCreateWithData");
-            _orig_fopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen");
-            _orig_CFReadStreamCreateWithFile = (CFReadStreamRef (*)(CFAllocatorRef, CFURLRef))dlsym(RTLD_NEXT, "CFReadStreamCreateWithFile");
             struct waimmortal_rebinding rebindings[] = {
                 {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
                 {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
@@ -776,19 +789,20 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         }
 #else
         WAHookFnPtr rootlessHook = (WAHookFnPtr)&MSHookFunction;
-        MSHookFunction((void *)&sysctlbyname, (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname);
-        MSHookFunction((void *)&sysctl, (void *)&_new_sysctl, (void **)&_orig_sysctl);
-        MSHookFunction((void *)&CFPropertyListCreateWithData, (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData);
-        if (gSystemVersionSnapshotPath) {
-            MSHookFunction((void *)&fopen, (void *)&_new_fopen, (void **)&_orig_fopen);
-            MSHookFunction((void *)&CFReadStreamCreateWithFile, (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile);
-        }
+        struct waimmortal_rebinding cRebindings[] = {
+            {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
+            {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
+            {"CFPropertyListCreateWithData", (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData},
+            {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+            {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+            {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
+            {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL}
+        };
+        waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
 
         safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, rootlessHook);
         safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, rootlessHook);
         safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, rootlessHook);
-        safelyHookSymbolOnce("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, rootlessHook);
-        safelyHookSymbolOnce("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, rootlessHook);
         safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, rootlessHook);
         safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_NoOp, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, rootlessHook);
         safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_NoOpWithCompletion, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, rootlessHook);

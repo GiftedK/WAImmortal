@@ -14,7 +14,9 @@ struct waimmortal_rebinding {
     void **replaced;
 };
 
+#ifdef WAIMMORTAL_JAILED
 void MSHookMessageEx(Class _class, SEL message, IMP hook, IMP *old);
+#endif
 int waimmortal_rebind_symbols(struct waimmortal_rebinding rebindings[], size_t rebindings_nel);
 
 #ifdef __cplusplus

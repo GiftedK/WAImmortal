@@ -6,9 +6,9 @@
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
-#ifdef WAIMMORTAL_JAILED
+#include <math.h>
 #import "JailedHook.h"
-#else
+#ifndef WAIMMORTAL_JAILED
 #include <substrate.h>
 #endif
 #include <sys/sysctl.h>
@@ -121,7 +121,9 @@ static void waimmortal_initSpoofConfig(void) {
                 [gDeviceMachine hasPrefix:@"iPad5,"]) {
                 gNetworkOSVersion = @"15.8.8";
                 gNetworkOSBuild = @"19H422";
-            } else if ([gDeviceMachine hasPrefix:@"iPhone10,"]) {
+            } else if ([gDeviceMachine hasPrefix:@"iPhone10,"] ||
+                       [gDeviceMachine isEqualToString:@"iPad6,11"] ||
+                       [gDeviceMachine isEqualToString:@"iPad6,12"]) {
                 gNetworkOSVersion = @"16.7.16";
                 gNetworkOSBuild = @"20H392";
             } else if ([gDeviceMachine hasPrefix:@"iPhone11,"]) {
@@ -687,11 +689,19 @@ static CFReadStreamRef _new_CFReadStreamCreateWithFile(CFAllocatorRef alloc, CFU
 // -------------------------------------------------------------
 // 3. Privacy & Stealth: Manual Blue Ticks & Anonymous Status
 // -------------------------------------------------------------
-static NSMutableDictionary<NSString *, NSArray *> *gPendingReadReceipts = nil;
+static NSMutableDictionary<NSString *, NSMutableArray *> *gPendingReadReceipts = nil;
 static NSObject *gPendingReceiptsLock = nil;
-static BOOL gIsFlushingReceipts = NO;
+static NSString *const kWAImmortalFlushingReceipts = @"WAImmortalFlushingReceipts";
 static __weak XMPPConnectionMain *gLastXMPPConnection = nil;
 static __weak id gLastSentMsg = nil;
+
+static NSObject *waimmortal_receiptsLock(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gPendingReceiptsLock = [[NSObject alloc] init];
+    });
+    return gPendingReceiptsLock;
+}
 
 %hook XMPPConnectionMain
 
@@ -699,8 +709,8 @@ static __weak id gLastSentMsg = nil;
     gLastXMPPConnection = self;
     if (!messages || messages.count == 0) return;
 
-    // If currently flushing receipts upon reply, send immediately to server
-    if (gIsFlushingReceipts) {
+    // If currently flushing receipts upon reply on this thread, send immediately to server
+    if ([[[NSThread currentThread] threadDictionary][kWAImmortalFlushingReceipts] boolValue]) {
         %orig(messages);
         return;
     }
@@ -722,23 +732,35 @@ static __weak id gLastSentMsg = nil;
         messages = filtered;
     }
 
-    // Manual Blue Ticks (Hold until reply)
+    // Manual Blue Ticks (Accumulate per chat until reply)
     if (s.manualBlueTicks) {
-        id firstMsg = messages.firstObject;
-        id rawJid = [firstMsg respondsToSelector:@selector(chatJID)] ? [firstMsg performSelector:@selector(chatJID)] : nil;
-        NSString *jid = waimmortal_stringFromJID(rawJid);
-        if (jid && jid.length > 0 && ![jid containsString:@"status@broadcast"]) {
-            if (!gPendingReceiptsLock) {
-                gPendingReceiptsLock = [[NSObject alloc] init];
+        NSObject *lock = waimmortal_receiptsLock();
+        NSMutableArray *passthrough = [NSMutableArray array];
+        @synchronized(lock) {
+            if (!gPendingReadReceipts) {
+                gPendingReadReceipts = [[NSMutableDictionary alloc] init];
             }
-            @synchronized(gPendingReceiptsLock) {
-                if (!gPendingReadReceipts) {
-                    gPendingReadReceipts = [[NSMutableDictionary alloc] init];
+            for (id message in messages) {
+                id rawJid = [message respondsToSelector:@selector(chatJID)] ? [message performSelector:@selector(chatJID)] : nil;
+                NSString *jid = waimmortal_stringFromJID(rawJid);
+                if (jid.length > 0 && ![jid containsString:@"status@broadcast"]) {
+                    NSMutableArray *pending = gPendingReadReceipts[jid];
+                    if (!pending) {
+                        pending = [NSMutableArray array];
+                        gPendingReadReceipts[jid] = pending;
+                    }
+                    if (![pending containsObject:message]) {
+                        [pending addObject:message];
+                    }
+                } else {
+                    [passthrough addObject:message];
                 }
-                gPendingReadReceipts[jid] = [messages copy];
             }
-            return; // Hold read receipt until user replies
         }
+        if (passthrough.count > 0) {
+            %orig(passthrough);
+        }
+        return;
     }
 
     %orig(messages);
@@ -806,10 +828,10 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
         id rawJid = [msg respondsToSelector:@selector(chatJID)] ? [msg performSelector:@selector(chatJID)] : nil;
         NSString *jid = waimmortal_stringFromJID(rawJid);
         NSArray *pending = nil;
-        @synchronized(gPendingReceiptsLock) {
-            if (jid && jid.length > 0 && gPendingReadReceipts[jid]) {
-                pending = gPendingReadReceipts[jid];
-                [gPendingReadReceipts removeObjectForKey:jid];
+        NSObject *lock = waimmortal_receiptsLock();
+        @synchronized(lock) {
+            if (jid && jid.length > 0 && gPendingReadReceipts[jid].count > 0) {
+                pending = [gPendingReadReceipts[jid] copy];
             }
         }
         if (pending && pending.count > 0) {
@@ -820,15 +842,18 @@ static void waimmortal_handleOutgoingMessageSent(id msg, WAChatManager *chatMgr)
                 }
                 if (!conn) conn = gLastXMPPConnection;
                 if (conn && [conn respondsToSelector:@selector(sendReadReceiptsForMessagesIfNeeded:)]) {
-                    @synchronized(gPendingReceiptsLock) {
-                        gIsFlushingReceipts = YES;
-                    }
+                    [NSThread currentThread].threadDictionary[kWAImmortalFlushingReceipts] = @YES;
                     @try {
                         [conn sendReadReceiptsForMessagesIfNeeded:pending];
-                    } @finally {
-                        @synchronized(gPendingReceiptsLock) {
-                            gIsFlushingReceipts = NO;
+                        @synchronized(lock) {
+                            NSMutableArray *queued = gPendingReadReceipts[jid];
+                            [queued removeObjectsInArray:pending];
+                            if (queued.count == 0) {
+                                [gPendingReadReceipts removeObjectForKey:jid];
+                            }
                         }
+                    } @finally {
+                        [[NSThread currentThread].threadDictionary removeObjectForKey:kWAImmortalFlushingReceipts];
                     }
                 }
             } @catch (NSException *e) {}
@@ -1061,10 +1086,11 @@ static void scanAndHideMetaAI(UIView *v, int depth) {
         [cName containsString:@"FloatingButtonHostView"] ||
         [cName containsString:@"WAAIFloatingActionButton"] ||
         [cName containsString:@"AIFloatingAction"]) {
-        v.hidden = YES;
-        v.alpha = 0.0;
-        v.userInteractionEnabled = NO;
-        v.frame = CGRectZero;
+        if (!v.hidden || v.userInteractionEnabled) {
+            v.hidden = YES;
+            v.alpha = 0.0;
+            v.userInteractionEnabled = NO;
+        }
         return;
     }
 
@@ -1117,12 +1143,16 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         [cName containsString:@"Notice"] ||
         [cName containsString:@"Promotion"]) {
         if (waimmortal_viewContainsOSUpdateWarning(v, 0)) {
-            v.hidden = YES;
-            v.alpha = 0.0;
-            v.userInteractionEnabled = NO;
-            CGRect f = v.frame;
-            f.size.height = 0.0;
-            v.frame = f;
+            if (!v.hidden) {
+                v.hidden = YES;
+                v.alpha = 0.0;
+                v.userInteractionEnabled = NO;
+                CGRect f = v.frame;
+                if (f.size.height > 0.5f) {
+                    f.size.height = 0.0;
+                    v.frame = f;
+                }
+            }
             return;
         }
     }
@@ -1142,13 +1172,15 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         if ([cName containsString:@"Banner"] ||
             [cName containsString:@"Notice"] ||
             [cName containsString:@"Promotion"]) {
-            if (waimmortal_viewContainsOSUpdateWarning(self, 0)) {
+            if (!self.hidden && waimmortal_viewContainsOSUpdateWarning(self, 0)) {
                 self.hidden = YES;
                 self.alpha = 0.0;
                 self.userInteractionEnabled = NO;
                 CGRect f = self.frame;
-                f.size.height = 0.0;
-                self.frame = f;
+                if (f.size.height > 0.5f) {
+                    f.size.height = 0.0;
+                    self.frame = f;
+                }
             }
         }
     }
@@ -1171,10 +1203,11 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
             [cName containsString:@"FloatingButtonHostView"] ||
             [cName containsString:@"WAAIFloatingActionButton"] ||
             [cName containsString:@"AIFloatingAction"]) {
-            self.hidden = YES;
-            self.alpha = 0.0;
-            self.userInteractionEnabled = NO;
-            self.frame = CGRectZero;
+            if (!self.hidden || self.userInteractionEnabled) {
+                self.hidden = YES;
+                self.alpha = 0.0;
+                self.userInteractionEnabled = NO;
+            }
         }
     }
 }
@@ -1191,7 +1224,6 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
             self.view.hidden = YES;
             self.view.alpha = 0.0;
             self.view.userInteractionEnabled = NO;
-            self.view.frame = CGRectZero;
         }
     }
 }
@@ -1204,7 +1236,6 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
             self.view.hidden = YES;
             self.view.alpha = 0.0;
             self.view.userInteractionEnabled = NO;
-            self.view.frame = CGRectZero;
         }
     }
 }
@@ -1213,11 +1244,12 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     %orig;
     NSString *cName = NSStringFromClass([self class]);
     if ([WAImmortalSettings sharedSettings].hideMetaAIButton && [cName containsString:@"FloatingActionButtonViewController"]) {
-        self.view.hidden = YES;
-        self.view.alpha = 0.0;
-        self.view.userInteractionEnabled = NO;
-        self.view.frame = CGRectZero;
-    } else if ([cName containsString:@"ChatList"] && ![cName containsString:@"Conversation"]) {
+        if (!self.view.hidden || self.view.userInteractionEnabled) {
+            self.view.hidden = YES;
+            self.view.alpha = 0.0;
+            self.view.userInteractionEnabled = NO;
+        }
+    } else if ([cName isEqualToString:@"WAChatListViewController"]) {
         if ([WAImmortalSettings sharedSettings].hideMetaAIButton && self.navigationController) {
             scanAndHideMetaAI(self.navigationController.view, 0);
         }
@@ -1668,10 +1700,15 @@ static UITableView *waimmortal_findTableView(UIView *view) {
 
 static BOOL gUserHasArchivedChats = NO;
 
+static BOOL waimmortal_isMainChatListVC(UIViewController *vc) {
+    return vc && [NSStringFromClass([vc class]) isEqualToString:@"WAChatListViewController"];
+}
+
 %hook WAChatListViewController
 
 - (void)viewDidLoad {
     %orig;
+    if (!waimmortal_isMainChatListVC(self)) return;
     [[NSNotificationCenter defaultCenter] removeObserver:self name:@"WAImmortalSettingsChangedNotification" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(waimmortal_handleSettingsChanged:)
@@ -1681,6 +1718,7 @@ static BOOL gUserHasArchivedChats = NO;
 
 %new
 - (void)waimmortal_handleSettingsChanged:(NSNotification *)note {
+    if (!waimmortal_isMainChatListVC(self)) return;
     if ([self respondsToSelector:@selector(updateArchivedRowIfNeeded)]) {
         [self updateArchivedRowIfNeeded];
     }
@@ -1700,6 +1738,9 @@ static BOOL gUserHasArchivedChats = NO;
 
 - (BOOL)shouldShowArchivedChatsRow {
     BOOL origVal = %orig;
+    if (!waimmortal_isMainChatListVC(self)) {
+        return origVal;
+    }
     gUserHasArchivedChats = origVal;
     if ([WAImmortalSettings sharedSettings].archivedChatsPosition > 0) {
         return NO;
@@ -1708,21 +1749,21 @@ static BOOL gUserHasArchivedChats = NO;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    if ([WAImmortalSettings sharedSettings].archivedChatsPosition == 1 && section >= 19) {
+    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 && section >= 19) {
         return 0.0001f;
     }
     return %orig;
 }
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    if ([WAImmortalSettings sharedSettings].archivedChatsPosition == 1 && section >= 19) {
+    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 && section >= 19) {
         return [[UIView alloc] initWithFrame:CGRectZero];
     }
     return %orig;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView estimatedHeightForHeaderInSection:(NSInteger)section {
-    if ([WAImmortalSettings sharedSettings].archivedChatsPosition == 1 && section >= 19) {
+    if (waimmortal_isMainChatListVC(self) && [WAImmortalSettings sharedSettings].archivedChatsPosition == 1 && section >= 19) {
         return 0.0001f;
     }
     return %orig;
@@ -1731,11 +1772,14 @@ static BOOL gUserHasArchivedChats = NO;
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    [self waimmortal_updateArchivedFooter];
+    if (waimmortal_isMainChatListVC(self)) {
+        [self waimmortal_updateArchivedFooter];
+    }
 }
 
 %new
 - (void)waimmortal_updateArchivedFooter {
+    if (!waimmortal_isMainChatListVC(self)) return;
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
     UITableView *tv = nil;
     if ([self respondsToSelector:@selector(tableView)]) {
@@ -1744,7 +1788,7 @@ static BOOL gUserHasArchivedChats = NO;
     if (!tv) {
         tv = waimmortal_findTableView(self.view);
     }
-    if (!tv) return;
+    if (!tv || tv.bounds.size.width <= 0.0f) return;
 
     if (s.archivedChatsPosition == 1 && gUserHasArchivedChats) {
         if (!tv.tableFooterView || tv.tableFooterView.tag != 998877) {
@@ -1758,11 +1802,10 @@ static BOOL gUserHasArchivedChats = NO;
             tv.tableFooterView = footer;
         } else {
             CGRect f = tv.tableFooterView.frame;
-            if (f.size.width != tv.bounds.size.width || f.size.height != 54.0f) {
+            if (fabs(f.size.width - tv.bounds.size.width) > 0.5f || fabs(f.size.height - 54.0f) > 0.5f) {
                 f.size.width = tv.bounds.size.width;
                 f.size.height = 54.0f;
                 tv.tableFooterView.frame = f;
-                tv.tableFooterView = tv.tableFooterView;
             }
         }
     } else {
@@ -2179,7 +2222,16 @@ static BOOL gAppJustEnteredBackground = NO;
             });
         }];
     } else {
-        [blurView removeFromSuperview];
+        NSLog(@"[WAImmortal] Chat authentication unavailable: %@", authError);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WAChatViewController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if (strongSelf.navigationController && strongSelf.navigationController.viewControllers.count > 1) {
+                [strongSelf.navigationController popViewControllerAnimated:YES];
+            } else if (strongSelf.presentingViewController) {
+                [strongSelf dismissViewControllerAnimated:YES completion:nil];
+            }
+        });
     }
 }
 
@@ -2351,6 +2403,8 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         }
         NSLog(@"[WAImmortal] Successfully hooked symbol %s", name);
         hookFn(sym, replacement, orig);
+    } else {
+        NSLog(@"[WAImmortal] Symbol unavailable: %s", name);
     }
 }
 
@@ -2360,7 +2414,7 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         if ([bundleID hasSuffix:@"Extension"]) {
             return;
         }
-        NSLog(@"[WAImmortal] Initializing v1.2.2 suite with dual-layer spoofing...");
+        NSLog(@"[WAImmortal] Initializing v1.2.3 suite with dual-layer spoofing...");
 
         // Load settings & initialize real/spoofed OS config before hooking sysctl/plist
         [[WAImmortalSettings sharedSettings] loadSettings];
@@ -2370,34 +2424,38 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         // Preload SharedModules if available
         NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
         NSString *sharedModulesPath = [bundlePath stringByAppendingPathComponent:@"Frameworks/SharedModules.framework/SharedModules"];
-        dlopen([sharedModulesPath UTF8String], RTLD_LAZY);
+        if (!dlopen([sharedModulesPath UTF8String], RTLD_LAZY)) {
+            NSLog(@"[WAImmortal] SharedModules could not be loaded: %s", dlerror());
+        }
 
         waimmortal_installClientPayloadHooks();
+
+        _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
+        _orig_sysctl = (int (*)(int *, u_int, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctl");
+        _orig_CFPropertyListCreateWithData = (CFPropertyListRef (*)(CFAllocatorRef, CFDataRef, CFOptionFlags, CFPropertyListFormat *, CFErrorRef *))dlsym(RTLD_NEXT, "CFPropertyListCreateWithData");
+        _orig_fopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen");
+        _orig_CFReadStreamCreateWithFile = (CFReadStreamRef (*)(CFAllocatorRef, CFURLRef))dlsym(RTLD_NEXT, "CFReadStreamCreateWithFile");
 
 #ifdef WAIMMORTAL_JAILED
         WAHookFnPtr dynMSHook = (WAHookFnPtr)dlsym(RTLD_DEFAULT, "MSHookFunction");
         if (dynMSHook) {
-            dynMSHook((void *)&sysctlbyname, (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname);
-            dynMSHook((void *)&sysctl, (void *)&_new_sysctl, (void **)&_orig_sysctl);
-            dynMSHook((void *)&CFPropertyListCreateWithData, (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData);
-            if (gSystemVersionSnapshotPath) {
-                dynMSHook((void *)&fopen, (void *)&_new_fopen, (void **)&_orig_fopen);
-                dynMSHook((void *)&CFReadStreamCreateWithFile, (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile);
-            }
+            struct waimmortal_rebinding cRebindings[] = {
+                {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
+                {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
+                {"CFPropertyListCreateWithData", (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData},
+                {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+                {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+                {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
+                {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL}
+            };
+            waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
             safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, dynMSHook);
             safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, dynMSHook);
             safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, dynMSHook);
-            safelyHookSymbolOnce("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, dynMSHook);
-            safelyHookSymbolOnce("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, dynMSHook);
             safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, dynMSHook);
             safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_NoOp, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, dynMSHook);
             safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_NoOpWithCompletion, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, dynMSHook);
         } else {
-            _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
-            _orig_sysctl = (int (*)(int *, u_int, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctl");
-            _orig_CFPropertyListCreateWithData = (CFPropertyListRef (*)(CFAllocatorRef, CFDataRef, CFOptionFlags, CFPropertyListFormat *, CFErrorRef *))dlsym(RTLD_NEXT, "CFPropertyListCreateWithData");
-            _orig_fopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen");
-            _orig_CFReadStreamCreateWithFile = (CFReadStreamRef (*)(CFAllocatorRef, CFURLRef))dlsym(RTLD_NEXT, "CFReadStreamCreateWithFile");
             struct waimmortal_rebinding rebindings[] = {
                 {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
                 {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
@@ -2417,19 +2475,20 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         }
 #else
         WAHookFnPtr rootlessHook = (WAHookFnPtr)&MSHookFunction;
-        MSHookFunction((void *)&sysctlbyname, (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname);
-        MSHookFunction((void *)&sysctl, (void *)&_new_sysctl, (void **)&_orig_sysctl);
-        MSHookFunction((void *)&CFPropertyListCreateWithData, (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData);
-        if (gSystemVersionSnapshotPath) {
-            MSHookFunction((void *)&fopen, (void *)&_new_fopen, (void **)&_orig_fopen);
-            MSHookFunction((void *)&CFReadStreamCreateWithFile, (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile);
-        }
+        struct waimmortal_rebinding cRebindings[] = {
+            {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
+            {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
+            {"CFPropertyListCreateWithData", (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData},
+            {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+            {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+            {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
+            {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL}
+        };
+        waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
 
         safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, rootlessHook);
         safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, rootlessHook);
         safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, rootlessHook);
-        safelyHookSymbolOnce("WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL, rootlessHook);
-        safelyHookSymbolOnce("WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL, rootlessHook);
         safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, rootlessHook);
         safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_NoOp, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, rootlessHook);
         safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_NoOpWithCompletion, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, rootlessHook);

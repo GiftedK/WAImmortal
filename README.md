@@ -23,7 +23,7 @@ This works on any rootless-jailbroken iPhone running iOS 15.0 to 16.7.x (includi
 UIKit and `@available` checks stay on your real major iOS branch (`15.8.8` on iOS 15, `16.7.16` on iOS 16) so WhatsApp does not crash trying to call newer system APIs. Only what WhatsApp reports to its servers (`WASystemVersion`, `kern.osversion`, `SystemVersion.plist` build, and telemetry) is automatically spoofed to the latest patched iOS version and build for your device model:
 
 - iPhone 6s / 7 / SE 1 / iPod touch 7 (`iPhone8,*`, `iPhone9,*`, `iPod9,*`, `iPad5,*`) -> spoofed to WhatsApp as `iOS 15.8.8` (`19H422`)
-- iPhone 8 / X (`iPhone10,*`) -> spoofed to WhatsApp as `iOS 16.7.16` (`20H392`)
+- iPhone 8 / X / iPad 5 (`iPhone10,*`, `iPad6,11`, `iPad6,12`) -> spoofed to WhatsApp as `iOS 16.7.16` (`20H392`)
 - iPhone XS / XR (`iPhone11,*`) -> spoofed to WhatsApp as `iOS 18.7.12` (`22H390`)
 - iPhone 11 / 12 / 13 / 14 series (`iPhone12,*`+) -> spoofed to WhatsApp as `iOS 27.2.1` (`24B156`)
 
@@ -42,7 +42,7 @@ Back up your chats first, then install the `.deb` in Sileo or Filza and restart 
 
 - **Still seeing `"Update your phone's software to log back in"` or blocked before OTP:** Check **Choicy** or **RootHide Manager** and make sure tweak injection is not disabled or blacklisted for WhatsApp. With **Full** installed, you can shake your phone right on the login screen to verify **WAImmortal Settings** opens.
 - **RootHide / Relaxin jailbreaks:** Convert the `.deb` with **RootHide Patcher** before installing in Sileo, and ensure WhatsApp is not on the RootHide blacklist.
-- **Using alongside Watusi:** Install **WAImmortal Lite** instead of **Full** so you get the OS/expiry bypass without conflicting with Watusi's own privacy and UI hooks.
+- **Using alongside other WhatsApp tweaks:** Install **WAImmortal Lite** instead of **Full** so you get the OS/expiry bypass without conflicting with other tweaks' privacy or UI hooks.
 
 ## Building
 
