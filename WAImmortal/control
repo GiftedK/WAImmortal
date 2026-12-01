@@ -1,0 +1,11 @@
+Package: com.turkbro.waimmortal
+Name: WAImmortal
+Version: 1.2.0
+Architecture: iphoneos-arm64
+Description: All-in-one bypass for WhatsApp iOS version deprecation, expiry & full enhancement suite for rootless Dopamine (iOS 15-16)
+Maintainer: turkbro
+Author: turkbro
+Section: Tweaks
+Depends: ellekit
+Conflicts: com.turkbro.waimmortal.lite
+Replaces: com.turkbro.waimmortal.lite
