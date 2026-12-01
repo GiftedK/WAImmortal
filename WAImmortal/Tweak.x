@@ -22,7 +22,7 @@ static NSInteger gRuntimeMinor = 8;
 static NSInteger gRuntimePatch = 8;
 
 static NSString *gNetworkOSVersion = @"26.7.3";
-static NSString *gNetworkOSBuild = @"23H131";
+static NSString *gNetworkOSBuild = nil;
 static NSString *gDeviceMachine = @"iPhone14,2";
 
 static int (*_orig_sysctlbyname)(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) = NULL;
@@ -41,8 +41,8 @@ static void waimmortal_initSpoofConfig(void) {
         if (sysctlbyname("kern.osproductversion", osBuf, &osLen, NULL, 0) == 0 && osBuf[0] != '\0') {
             NSArray<NSString *> *parts = [[NSString stringWithUTF8String:osBuf] componentsSeparatedByString:@"."];
             if (parts.count >= 1) gRealMajor = [parts[0] integerValue];
-            if (parts.count >= 2) gRealMinor = [parts[1] integerValue];
-            if (parts.count >= 3) gRealPatch = [parts[2] integerValue];
+            gRealMinor = parts.count >= 2 ? [parts[1] integerValue] : 0;
+            gRealPatch = parts.count >= 3 ? [parts[2] integerValue] : 0;
         }
 
         if (gRealMajor == 15) {
@@ -62,7 +62,7 @@ static void waimmortal_initSpoofConfig(void) {
             gRuntimeMajor = gRealMajor;
             gRuntimeMinor = gRealMinor;
             gRuntimePatch = gRealPatch;
-            gRuntimeVersion = [NSString stringWithFormat:@"%ld.%ld.%ld", (long)gRealMajor, (long)gRealMinor, (long)gRealPatch];
+            gRuntimeVersion = [NSString stringWithUTF8String:osBuf];
         }
 
         WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
@@ -122,7 +122,7 @@ NSString *waimmortal_activeNetworkOSVersion(void) {
 
 NSString *waimmortal_activeNetworkOSBuild(void) {
     waimmortal_initSpoofConfig();
-    return gNetworkOSBuild;
+    return gNetworkOSBuild ?: @"Unknown";
 }
 
 NSString *waimmortal_activeRuntimeOSVersion(void) {
@@ -271,7 +271,9 @@ static int waimmortal_writeSysctlString(const char *str, void *oldp, size_t *old
 static int _new_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
     if (name && strcmp(name, "kern.osversion") == 0) {
         waimmortal_initSpoofConfig();
-        return waimmortal_writeSysctlString([gNetworkOSBuild UTF8String], oldp, oldlenp);
+        if (gRealMajor < 17) {
+            return waimmortal_writeSysctlString([gNetworkOSBuild UTF8String], oldp, oldlenp);
+        }
     }
     if (name && strcmp(name, "kern.osproductversion") == 0) {
         waimmortal_initSpoofConfig();
@@ -315,6 +317,7 @@ static int _new_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
 
 - (NSString *)operatingSystemVersionString {
     waimmortal_initSpoofConfig();
+    if (gRealMajor >= 17) return %orig;
     return [NSString stringWithFormat:@"Version %@ (Build %@)", gNetworkOSVersion, gNetworkOSBuild];
 }
 
@@ -325,6 +328,7 @@ static NSDictionary *waimmortal_spoofSystemVersionDict(NSDictionary *dict, NSStr
         return dict;
     }
     waimmortal_initSpoofConfig();
+    if (gRealMajor >= 17) return dict;
     NSMutableDictionary *mut = [dict mutableCopy];
     if (gShouldSpoofRuntime) {
         mut[@"ProductVersion"] = gRuntimeVersion;
@@ -1741,12 +1745,13 @@ static BOOL gUserHasArchivedChats = NO;
 
 - (NSString *)os_build_number {
     waimmortal_initSpoofConfig();
+    if (gRealMajor >= 17) return %orig;
     return gNetworkOSBuild;
 }
 
 - (void)setOs_build_number:(NSString *)build {
     waimmortal_initSpoofConfig();
-    %orig(gNetworkOSBuild);
+    %orig(gRealMajor >= 17 ? build : gNetworkOSBuild);
 }
 
 %end
@@ -2065,7 +2070,7 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
 
 %ctor {
     @autoreleasepool {
-        NSLog(@"[WAImmortal] Initializing v1.2.0 suite with dual-layer spoofing...");
+        NSLog(@"[WAImmortal] Initializing v1.2.1 suite with dual-layer spoofing...");
 
         // Load settings & initialize real/spoofed OS config before hooking sysctlbyname
         [[WAImmortalSettings sharedSettings] loadSettings];
