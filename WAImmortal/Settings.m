@@ -1,4 +1,5 @@
 #import "Settings.h"
+#include <unistd.h>
 
 #define PREFS_PATH @"/var/jb/var/mobile/Library/Preferences/com.turkbro.waimmortal.plist"
 
@@ -16,7 +17,7 @@
 
 - (void)loadSettings {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:PREFS_PATH];
+    NSDictionary *plist = (access("/var/jb", F_OK) == 0) ? [NSDictionary dictionaryWithContentsOfFile:PREFS_PATH] : nil;
 
     // Read with smart defaults (mostly enabled for privacy/anti-expiry features)
     self.antiViewOnce = [self boolForKey:@"antiViewOnce" defaults:defaults plist:plist defaultVal:YES];
@@ -85,6 +86,10 @@
     [defaults setInteger:self.spoofProfile forKey:@"spoofProfile"];
     [defaults synchronize];
 
+    if (access("/var/jb", F_OK) != 0) {
+        return;
+    }
+
     // Ensure preferences directory exists
     NSString *prefsDir = [PREFS_PATH stringByDeletingLastPathComponent];
     [[NSFileManager defaultManager] createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -129,6 +134,8 @@
     [super viewDidLoad];
     self.title = @"WAImmortal";
     self.navigationController.navigationBar.prefersLargeTitles = YES;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 64.0;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(dismissSelf)];
 }
 
@@ -173,19 +180,39 @@
     }
 }
 
+- (UISwitch *)makeToggleWithTag:(NSInteger)tag isOn:(BOOL)isOn {
+    UISwitch *toggle = [[UISwitch alloc] init];
+    toggle.on = isOn;
+    toggle.tag = tag;
+    [toggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+    return toggle;
+}
+
+- (UISegmentedControl *)makeCompactSegmentedWithItems:(NSArray<NSString *> *)items selected:(NSInteger)selected action:(SEL)action {
+    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:items];
+    [seg setTitleTextAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium]} forState:UIControlStateNormal];
+    [seg setTitleTextAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold]} forState:UIControlStateSelected];
+    seg.selectedSegmentIndex = (selected >= 0 && selected < (NSInteger)items.count) ? selected : 0;
+    [seg sizeToFit];
+    [seg addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    return seg;
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     static NSString *cellID = @"WAImmortalCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.numberOfLines = 0;
+        cell.detailTextLabel.numberOfLines = 0;
+        cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     }
     cell.accessoryView = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
 
     WAImmortalSettings *s = [WAImmortalSettings sharedSettings];
-    UISwitch *toggle = [[UISwitch alloc] init];
-    [toggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
 
     if (indexPath.section == 0) {
         // Privacy & Stealth
@@ -193,51 +220,37 @@
             case 0:
                 cell.textLabel.text = @"Anti-View-Once";
                 cell.detailTextLabel.text = @"View disappearing photos/videos indefinitely";
-                toggle.on = s.antiViewOnce;
-                toggle.tag = 100;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:100 isOn:s.antiViewOnce];
                 break;
             case 1:
                 cell.textLabel.text = @"Ghost Status Viewing";
                 cell.detailTextLabel.text = @"View status updates without sending view receipts";
-                toggle.on = s.anonymousStatus;
-                toggle.tag = 101;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:101 isOn:s.anonymousStatus];
                 break;
             case 2:
                 cell.textLabel.text = @"Manual Blue Ticks";
                 cell.detailTextLabel.text = @"Send read receipts only when you reply";
-                toggle.on = s.manualBlueTicks;
-                toggle.tag = 102;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:102 isOn:s.manualBlueTicks];
                 break;
             case 3:
                 cell.textLabel.text = @"Disable Typing Indicator";
                 cell.detailTextLabel.text = @"Hide 'typing...' and 'recording audio...'";
-                toggle.on = s.disableTyping;
-                toggle.tag = 103;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:103 isOn:s.disableTyping];
                 break;
             case 4:
                 cell.textLabel.text = @"Message Anti-Revoke";
                 cell.detailTextLabel.text = @"Keep messages deleted by sender (marked with 🗑️)";
-                toggle.on = s.antiRevoke;
-                toggle.tag = 104;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:104 isOn:s.antiRevoke];
                 break;
             case 5:
                 cell.textLabel.text = @"Ghost Presence / Freeze Last Seen";
                 cell.detailTextLabel.text = @"Stay completely offline to others while actively chatting";
-                toggle.on = s.freezeLastSeen;
-                toggle.tag = 105;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:105 isOn:s.freezeLastSeen];
                 break;
             case 6:
                 cell.textLabel.text = @"Voice Note Stealth (No Blue Mic)";
                 cell.detailTextLabel.text = @"Listen to voice notes without turning microphone blue";
-                toggle.on = s.stealthVoiceNotes;
-                toggle.tag = 106;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:106 isOn:s.stealthVoiceNotes];
                 break;
         }
     } else if (indexPath.section == 1) {
@@ -246,30 +259,22 @@
             case 0:
                 cell.textLabel.text = @"Call Confirm / Call Guard";
                 cell.detailTextLabel.text = @"Confirmation prompt before starting voice or video calls";
-                toggle.on = s.callConfirm;
-                toggle.tag = 400;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:400 isOn:s.callConfirm];
                 break;
             case 1:
                 cell.textLabel.text = @"Unlimited Pinned Chats";
                 cell.detailTextLabel.text = @"Bypass WhatsApp's 3-chat pin limit";
-                toggle.on = s.unlimitedPinnedChats;
-                toggle.tag = 401;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:401 isOn:s.unlimitedPinnedChats];
                 break;
             case 2:
                 cell.textLabel.text = @"Bypass Forward Limit";
                 cell.detailTextLabel.text = @"Forward messages to more than 5 chats simultaneously";
-                toggle.on = s.bypassForwardLimit;
-                toggle.tag = 402;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:402 isOn:s.bypassForwardLimit];
                 break;
             case 3:
                 cell.textLabel.text = @"Lock All Chats (Face ID)";
                 cell.detailTextLabel.text = @"Require Face ID when opening any conversation";
-                toggle.on = s.lockAllChats;
-                toggle.tag = 404;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:404 isOn:s.lockAllChats];
                 break;
         }
     } else if (indexPath.section == 2) {
@@ -278,39 +283,29 @@
             case 0:
                 cell.textLabel.text = @"Hide Meta AI Floating Button";
                 cell.detailTextLabel.text = @"Removes bottom-right floating AI button in chats list";
-                toggle.on = s.hideMetaAIButton;
-                toggle.tag = 200;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:200 isOn:s.hideMetaAIButton];
                 break;
             case 1:
                 cell.textLabel.text = @"Hide Channels Tab";
                 cell.detailTextLabel.text = @"Removes Updates/Channels tab from bottom bar";
-                toggle.on = s.hideChannelsTab;
-                toggle.tag = 201;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:201 isOn:s.hideChannelsTab];
                 break;
             case 2:
                 cell.textLabel.text = @"Hide Communities Tab";
                 cell.detailTextLabel.text = @"Removes Communities tab from bottom bar";
-                toggle.on = s.hideCommunitiesTab;
-                toggle.tag = 202;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:202 isOn:s.hideCommunitiesTab];
                 break;
-            case 3: {
+            case 3:
                 cell.textLabel.text = @"Archived Chats Position";
                 cell.detailTextLabel.text = @"Placement of the Archived folder";
-                UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"Top", @"Bottom", @"Hidden"]];
-                seg.selectedSegmentIndex = s.archivedChatsPosition;
-                [seg addTarget:self action:@selector(archivedPositionChanged:) forControlEvents:UIControlEventValueChanged];
-                cell.accessoryView = seg;
+                cell.accessoryView = [self makeCompactSegmentedWithItems:@[@"Top", @"Bottom", @"Hidden"]
+                                                                selected:s.archivedChatsPosition
+                                                                  action:@selector(archivedPositionChanged:)];
                 break;
-            }
             case 4:
                 cell.textLabel.text = @"Haptic Feedback on Send";
                 cell.detailTextLabel.text = @"Tactile vibration when dispatching messages";
-                toggle.on = s.sendHaptics;
-                toggle.tag = 203;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:203 isOn:s.sendHaptics];
                 break;
         }
     } else if (indexPath.section == 3) {
@@ -319,16 +314,12 @@
             case 0:
                 cell.textLabel.text = @"Voice Note Exporter";
                 cell.detailTextLabel.text = @"Save voice notes directly to Files or other apps";
-                toggle.on = s.voiceNoteExporter;
-                toggle.tag = 300;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:300 isOn:s.voiceNoteExporter];
                 break;
             case 1:
                 cell.textLabel.text = @"Status Downloader";
                 cell.detailTextLabel.text = @"Save photos and videos directly to Camera Roll";
-                toggle.on = s.statusDownloader;
-                toggle.tag = 301;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:301 isOn:s.statusDownloader];
                 break;
         }
     } else if (indexPath.section == 4) {
@@ -336,28 +327,24 @@
         switch (indexPath.row) {
             case 0:
                 cell.textLabel.text = @"Spoofed System Version";
-                cell.detailTextLabel.text = [NSString stringWithFormat:@"Reported: iOS %@ (%@) | Runtime: %@ (%@)",
+                cell.detailTextLabel.text = [NSString stringWithFormat:@"Reported: iOS %@ (%@)\nRuntime: %@ (%@)",
                     waimmortal_activeNetworkOSVersion(),
                     waimmortal_activeNetworkOSBuild(),
                     waimmortal_activeRuntimeOSVersion(),
                     waimmortal_deviceMachineIdentifier()];
                 cell.accessoryType = UITableViewCellAccessoryCheckmark;
                 break;
-            case 1: {
+            case 1:
                 cell.textLabel.text = @"Spoof Profile";
                 cell.detailTextLabel.text = @"Auto (device-matched) or Safe (same-major)";
-                UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"Safe"]];
-                seg.selectedSegmentIndex = (s.spoofProfile == 1) ? 1 : 0;
-                [seg addTarget:self action:@selector(spoofProfileChanged:) forControlEvents:UIControlEventValueChanged];
-                cell.accessoryView = seg;
+                cell.accessoryView = [self makeCompactSegmentedWithItems:@[@"Auto", @"Safe"]
+                                                                selected:(s.spoofProfile == 1) ? 1 : 0
+                                                                  action:@selector(spoofProfileChanged:)];
                 break;
-            }
             case 2:
                 cell.textLabel.text = @"Hide OS Update Banner";
                 cell.detailTextLabel.text = @"Suppresses iOS update warning banners & alerts";
-                toggle.on = s.hideOSUpdateBanner;
-                toggle.tag = 500;
-                cell.accessoryView = toggle;
+                cell.accessoryView = [self makeToggleWithTag:500 isOn:s.hideOSUpdateBanner];
                 break;
         }
     }

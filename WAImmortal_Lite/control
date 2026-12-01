@@ -1,6 +1,6 @@
 Package: com.turkbro.waimmortal.lite
 Name: WAImmortal Lite
-Version: 1.2.1
+Version: 1.2.2
 Architecture: iphoneos-arm64
 Description: Lightweight bypass for WhatsApp iOS version deprecation, expiry & OS update warnings on rootless Dopamine (iOS 15-16)
 Maintainer: turkbro

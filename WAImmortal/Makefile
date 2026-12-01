@@ -9,6 +9,6 @@ TWEAK_NAME = WAImmortal
 
 WAImmortal_FILES = Tweak.x Settings.m
 WAImmortal_CFLAGS = -fobjc-arc
-WAImmortal_FRAMEWORKS = UIKit Foundation Photos AudioToolbox LocalAuthentication
+WAImmortal_FRAMEWORKS = UIKit Foundation CoreFoundation Photos AudioToolbox LocalAuthentication
 
 include $(THEOS_MAKE_PATH)/tweak.mk

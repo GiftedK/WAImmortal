@@ -9,6 +9,6 @@ TWEAK_NAME = WAImmortalLite
 
 WAImmortalLite_FILES = Tweak.x
 WAImmortalLite_CFLAGS = -fobjc-arc
-WAImmortalLite_FRAMEWORKS = UIKit Foundation
+WAImmortalLite_FRAMEWORKS = UIKit Foundation CoreFoundation
 
 include $(THEOS_MAKE_PATH)/tweak.mk
