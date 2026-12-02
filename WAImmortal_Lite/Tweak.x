@@ -3,6 +3,9 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+#if __has_feature(ptrauth_calls)
+#include <ptrauth.h>
+#endif
 #import "../WAImmortal/JailedHook.h"
 #ifndef WAIMMORTAL_JAILED
 #include <substrate.h>
@@ -18,6 +21,7 @@ static NSInteger gRealMajor = 15;
 static NSInteger gRealMinor = 1;
 static NSInteger gRealPatch = 1;
 static BOOL gShouldSpoofRuntime = YES;
+static BOOL gShouldSpoofNetwork = YES;
 
 static NSString *gRuntimeVersion = @"15.8.8";
 static NSInteger gRuntimeMajor = 15;
@@ -96,7 +100,15 @@ static void waimmortal_initSpoofConfig(void) {
             gRuntimeVersion = gRealVersionStr ?: [NSString stringWithFormat:@"%ld.%ld.%ld", (long)gRealMajor, (long)gRealMinor, (long)gRealPatch];
         }
 
-        if (gRealMajor >= 17) {
+        gShouldSpoofNetwork = (gRealMajor <= 27);
+        BOOL isIPadOS17Cap = ([gDeviceMachine isEqualToString:@"iPad7,1"] ||
+                              [gDeviceMachine isEqualToString:@"iPad7,2"] ||
+                              [gDeviceMachine isEqualToString:@"iPad7,3"] ||
+                              [gDeviceMachine isEqualToString:@"iPad7,4"] ||
+                              [gDeviceMachine isEqualToString:@"iPad7,5"] ||
+                              [gDeviceMachine isEqualToString:@"iPad7,6"]);
+
+        if (!gShouldSpoofNetwork) {
             gNetworkOSVersion = gRuntimeVersion;
             gNetworkOSBuild = gRealBuildStr;
         } else if ([gDeviceMachine hasPrefix:@"iPhone8,"] ||
@@ -106,11 +118,20 @@ static void waimmortal_initSpoofConfig(void) {
             gNetworkOSVersion = @"15.8.8";
             gNetworkOSBuild = @"19H422";
         } else if ([gDeviceMachine hasPrefix:@"iPhone10,"] ||
+                   [gDeviceMachine isEqualToString:@"iPad6,3"] ||
+                   [gDeviceMachine isEqualToString:@"iPad6,4"] ||
+                   [gDeviceMachine isEqualToString:@"iPad6,7"] ||
+                   [gDeviceMachine isEqualToString:@"iPad6,8"] ||
                    [gDeviceMachine isEqualToString:@"iPad6,11"] ||
                    [gDeviceMachine isEqualToString:@"iPad6,12"]) {
             gNetworkOSVersion = @"16.7.16";
             gNetworkOSBuild = @"20H392";
-        } else if ([gDeviceMachine hasPrefix:@"iPhone11,"]) {
+        } else if (isIPadOS17Cap) {
+            gNetworkOSVersion = @"17.7.10";
+            gNetworkOSBuild = @"21H450";
+        } else if ([gDeviceMachine hasPrefix:@"iPhone11,"] ||
+                   [gDeviceMachine isEqualToString:@"iPad7,11"] ||
+                   [gDeviceMachine isEqualToString:@"iPad7,12"]) {
             gNetworkOSVersion = @"18.7.12";
             gNetworkOSBuild = @"22H390";
         } else if ([gDeviceMachine hasPrefix:@"iPhone12,"] ||
@@ -119,7 +140,18 @@ static void waimmortal_initSpoofConfig(void) {
                    [gDeviceMachine hasPrefix:@"iPhone15,"] ||
                    [gDeviceMachine hasPrefix:@"iPhone16,"] ||
                    [gDeviceMachine hasPrefix:@"iPhone17,"] ||
-                   [gDeviceMachine hasPrefix:@"iPhone18,"]) {
+                   [gDeviceMachine hasPrefix:@"iPhone18,"] ||
+                   [gDeviceMachine hasPrefix:@"iPhone19,"] ||
+                   [gDeviceMachine hasPrefix:@"iPad8,"] ||
+                   [gDeviceMachine hasPrefix:@"iPad11,"] ||
+                   [gDeviceMachine hasPrefix:@"iPad12,"] ||
+                   [gDeviceMachine hasPrefix:@"iPad13,"] ||
+                   [gDeviceMachine hasPrefix:@"iPad14,"] ||
+                   [gDeviceMachine hasPrefix:@"iPad15,"] ||
+                   [gDeviceMachine hasPrefix:@"iPad16,"]) {
+            gNetworkOSVersion = @"27.2.1";
+            gNetworkOSBuild = @"24B156";
+        } else if (gRealMajor >= 17) {
             gNetworkOSVersion = @"27.2.1";
             gNetworkOSBuild = @"24B156";
         } else if (gRealMajor == 16) {
@@ -128,6 +160,12 @@ static void waimmortal_initSpoofConfig(void) {
         } else {
             gNetworkOSVersion = @"15.8.8";
             gNetworkOSBuild = @"19H422";
+        }
+        NSInteger spoofMajor = [gNetworkOSVersion integerValue];
+        if (spoofMajor > 0 && spoofMajor < gRealMajor && gRealBuildStr.length > 0) {
+            gNetworkOSVersion = gRuntimeVersion;
+            gNetworkOSBuild = gRealBuildStr;
+            gShouldSpoofNetwork = NO;
         }
         if (gRuntimeVersion.length > 0) {
             snprintf(gRuntimeVersionCStr, sizeof(gRuntimeVersionCStr), "%s", [gRuntimeVersion UTF8String]);
@@ -188,7 +226,7 @@ static int _new_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, vo
         if (gBuildVersionMIBLen > 0 && namelen == gBuildVersionMIBLen &&
             memcmp(name, gBuildVersionMIB, namelen * sizeof(int)) == 0) {
             if (!__atomic_load_n(&gSpoofConfigReady, __ATOMIC_ACQUIRE)) waimmortal_initSpoofConfig();
-            if (gRealMajor < 17 && gNetworkOSBuildCStr[0] != '\0') {
+            if (gShouldSpoofNetwork && gNetworkOSBuildCStr[0] != '\0') {
                 return waimmortal_writeSysctlString(gNetworkOSBuildCStr, oldp, oldlenp);
             }
         }
@@ -206,7 +244,7 @@ static int _new_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, vo
 static int _new_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
     if (name && strcmp(name, "kern.osversion") == 0) {
         if (!__atomic_load_n(&gSpoofConfigReady, __ATOMIC_ACQUIRE)) waimmortal_initSpoofConfig();
-        if (gRealMajor < 17 && gNetworkOSBuildCStr[0] != '\0') {
+        if (gShouldSpoofNetwork && gNetworkOSBuildCStr[0] != '\0') {
             return waimmortal_writeSysctlString(gNetworkOSBuildCStr, oldp, oldlenp);
         }
     }
@@ -252,7 +290,7 @@ static int _new_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
 
 - (NSString *)operatingSystemVersionString {
     waimmortal_initSpoofConfig();
-    if (gRealMajor >= 17) return %orig;
+    if (!gShouldSpoofNetwork) return %orig;
     return [NSString stringWithFormat:@"Version %@ (Build %@)", gNetworkOSVersion, gNetworkOSBuild];
 }
 
@@ -287,7 +325,7 @@ static NSDictionary *waimmortal_rewriteSystemVersionDict(NSDictionary *dict, BOO
         if (gRealVersionStr && ![dict[@"ProductVersion"] isEqual:gRealVersionStr]) return dict;
         if (gRealBuildStr && ![dict[@"ProductBuildVersion"] isEqual:gRealBuildStr]) return dict;
     }
-    if (gRealMajor >= 17) return dict;
+    if (!gShouldSpoofNetwork) return dict;
     NSMutableDictionary *mut = [dict mutableCopy];
     if (gShouldSpoofRuntime) {
         mut[@"ProductVersion"] = gRuntimeVersion;
@@ -312,7 +350,7 @@ static NSData *waimmortal_rewriteSystemVersionData(NSData *data, id pathOrURL) {
 }
 
 static void waimmortal_prepareSystemVersionSnapshot(void) {
-    if (!gShouldSpoofRuntime && gRealMajor >= 17) return;
+    if (!gShouldSpoofRuntime && !gShouldSpoofNetwork) return;
     NSData *data = [NSData dataWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"];
     if (!data) return;
     NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
@@ -489,6 +527,7 @@ static BOOL waimmortal_viewContainsOSUpdateWarning(UIView *v, int depth) {
             [text localizedCaseInsensitiveContainsString:@"Update your software to protect your account"] ||
             [text localizedCaseInsensitiveContainsString:@"software to log back in"] ||
             [text localizedCaseInsensitiveContainsString:@"Update your phone's software"] ||
+            [text localizedCaseInsensitiveContainsString:@"Update your phone to a newer version of iOS"] ||
             [text localizedCaseInsensitiveContainsString:@"stop supporting this version of iOS"]) {
             return YES;
         }
@@ -590,6 +629,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
                 [combined localizedCaseInsensitiveContainsString:@"Update your software to protect your account"] ||
                 [combined localizedCaseInsensitiveContainsString:@"software to log back in"] ||
                 [combined localizedCaseInsensitiveContainsString:@"Update your phone's software"] ||
+                [combined localizedCaseInsensitiveContainsString:@"Update your phone to a newer version of iOS"] ||
                 [combined localizedCaseInsensitiveContainsString:@"iOS update required"] ||
                 [combined localizedCaseInsensitiveContainsString:@"no longer supports your phone"]) {
                 if (completion) completion();
@@ -613,13 +653,13 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 
 - (NSString *)os_build_number {
     waimmortal_initSpoofConfig();
-    if (gRealMajor >= 17) return %orig;
+    if (!gShouldSpoofNetwork) return %orig;
     return gNetworkOSBuild;
 }
 
 - (void)setOs_build_number:(NSString *)build {
     waimmortal_initSpoofConfig();
-    %orig(gRealMajor >= 17 ? build : gNetworkOSBuild);
+    %orig(!gShouldSpoofNetwork ? build : gNetworkOSBuild);
 }
 
 %end
@@ -631,8 +671,12 @@ static NSDate * (*_orig_WADeprecatedPlatformCutOffDate)(void);
 static NSDate * (*_orig_WAAppExpirationDate)(void);
 static BOOL (*_orig_WAIsAfterDeprecatedPlatformCutoffDate)(void);
 static NSString * (*_orig_WASystemVersion)(void);
-static void (*_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded)(void);
-static void (*_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion)(void (^completion)(void));
+static NSString * (*_orig_WASystemVersionFromOSVersion)(NSOperatingSystemVersion);
+#ifdef WAIMMORTAL_JAILED
+static NSString * (*_orig_WABuildHTTPUserAgentString)(void);
+#endif
+static BOOL (*_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded)(id);
+static BOOL (*_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion)(id, void (^)(void), id);
 
 static NSDate *_new_FarFutureDate(void) {
     return [NSDate distantFuture];
@@ -644,22 +688,67 @@ static BOOL _new_ReturnNO(void) {
 
 static NSString *_new_WASystemVersion(void) {
     waimmortal_initSpoofConfig();
-    if (gRealMajor >= 17 && _orig_WASystemVersion) {
+    if (!gShouldSpoofNetwork && _orig_WASystemVersion) {
         return _orig_WASystemVersion();
     }
     return gNetworkOSVersion;
 }
 
-static void _new_NoOp(void) {
-    return;
+static NSString *_new_WASystemVersionFromOSVersion(NSOperatingSystemVersion version) {
+    waimmortal_initSpoofConfig();
+    if (gShouldSpoofNetwork && gNetworkOSVersion.length > 0) {
+        BOOL matchesReal = (version.majorVersion == gRealMajor &&
+                            version.minorVersion == gRealMinor &&
+                            version.patchVersion == gRealPatch);
+        BOOL matchesRuntime = (version.majorVersion == gRuntimeMajor &&
+                               version.minorVersion == gRuntimeMinor &&
+                               version.patchVersion == gRuntimePatch);
+        if (matchesReal || matchesRuntime) {
+            return gNetworkOSVersion;
+        }
+    }
+    if (_orig_WASystemVersionFromOSVersion) {
+        return _orig_WASystemVersionFromOSVersion(version);
+    }
+    if (version.patchVersion > 0) {
+        return [NSString stringWithFormat:@"%ld.%ld.%ld",
+                (long)version.majorVersion, (long)version.minorVersion, (long)version.patchVersion];
+    }
+    return [NSString stringWithFormat:@"%ld.%ld",
+            (long)version.majorVersion, (long)version.minorVersion];
 }
 
-static void _new_NoOpWithCompletion(void (^completion)(void)) {
-    if (completion) completion();
+#ifdef WAIMMORTAL_JAILED
+static NSString *_new_WABuildHTTPUserAgentString(void) {
+    NSString *ua = _orig_WABuildHTTPUserAgentString ? _orig_WABuildHTTPUserAgentString() : nil;
+    waimmortal_initSpoofConfig();
+    if (!ua.length || !gShouldSpoofNetwork || !gNetworkOSVersion.length) return ua;
+    NSString *target = [NSString stringWithFormat:@"/%@ Device/", gNetworkOSVersion];
+    NSArray<NSString *> *candidates = @[
+        [NSString stringWithFormat:@"/%@ Device/", gRuntimeVersion],
+        [NSString stringWithFormat:@"/%ld.%ld Device/", (long)gRuntimeMajor, (long)gRuntimeMinor],
+        gRealVersionStr.length ? [NSString stringWithFormat:@"/%@ Device/", gRealVersionStr] : @"",
+        [NSString stringWithFormat:@"/%ld.%ld Device/", (long)gRealMajor, (long)gRealMinor]
+    ];
+    for (NSString *cand in candidates) {
+        if (cand.length > 0 && [ua containsString:cand]) {
+            return [ua stringByReplacingOccurrencesOfString:cand withString:target];
+        }
+    }
+    return ua;
+}
+#endif
+
+static BOOL _new_PresentDeviceNotSupported(id arg0) {
+    return NO;
+}
+
+static BOOL _new_PresentJailbrokenNotSupported(id arg0, void (^completion)(void), id arg2) {
+    return NO;
 }
 
 static void waimmortal_installClientPayloadHooks(void) {
-    if (gRealMajor >= 17 || !gNetworkOSVersion.length || !gNetworkOSBuild.length) return;
+    if (!gShouldSpoofNetwork || !gNetworkOSVersion.length || !gNetworkOSBuild.length) return;
     Class cls = NSClassFromString(@"WAPBClientPayload_UserAgent");
     if (!cls) return;
 
@@ -700,6 +789,7 @@ static void waimmortal_installClientPayloadHooks(void) {
             return rep;
         });
         class_replaceMethod(cls, getter, hookGet, method_getTypeEncoding(gm));
+        NSLog(@"[WAImmortal-Lite] Hooked WAPBClientPayload_UserAgent.%@", field);
     }
 }
 
@@ -714,7 +804,12 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         sym = dlsym(RTLD_DEFAULT, prefixed);
     }
     if (sym) {
-        uint32_t insn = *(uint32_t *)sym;
+#if __has_feature(ptrauth_calls)
+        const uint32_t *insnPtr = (const uint32_t *)ptrauth_strip(sym, ptrauth_key_asia);
+#else
+        const uint32_t *insnPtr = (const uint32_t *)sym;
+#endif
+        uint32_t insn = *insnPtr;
         if ((insn & 0xFC000000) == 0x14000000) {
             NSLog(@"[WAImmortal-Lite] Skipping 4-byte ARM64 B thunk at %s", name);
             return;
@@ -732,7 +827,7 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         if ([bundleID hasSuffix:@"Extension"]) {
             return;
         }
-        NSLog(@"[WAImmortal-Lite] Initializing v1.2.3 lightweight dual-layer bypass...");
+        NSLog(@"[WAImmortal-Lite] Initializing v1.2.4 lightweight dual-layer bypass...");
         waimmortal_initSpoofConfig();
         waimmortal_prepareSystemVersionSnapshot();
 
@@ -764,11 +859,12 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
             };
             waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
             safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, dynMSHook);
+            safelyHookSymbolOnce("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, dynMSHook);
             safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, dynMSHook);
             safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, dynMSHook);
             safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, dynMSHook);
-            safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_NoOp, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, dynMSHook);
-            safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_NoOpWithCompletion, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, dynMSHook);
+            safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, dynMSHook);
+            safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, dynMSHook);
         } else {
             struct waimmortal_rebinding rebindings[] = {
                 {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
@@ -777,13 +873,15 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
                 {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
                 {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
                 {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
+                {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
+                {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
                 {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate},
                 {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate},
                 {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
                 {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
                 {"WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate},
-                {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_NoOp, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded},
-                {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_NoOpWithCompletion, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion}
+                {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded},
+                {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion}
             };
             waimmortal_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
         }
@@ -801,11 +899,12 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
 
         safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, rootlessHook);
+        safelyHookSymbolOnce("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, rootlessHook);
         safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, rootlessHook);
         safelyHookSymbolOnce("WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, (void **)&_orig_WAIsAfterDeprecatedPlatformCutoffDate, rootlessHook);
         safelyHookSymbolOnce("WAAppExpirationDate", (void *)&_new_FarFutureDate, (void **)&_orig_WAAppExpirationDate, rootlessHook);
-        safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_NoOp, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, rootlessHook);
-        safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_NoOpWithCompletion, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, rootlessHook);
+        safelyHookSymbolOnce("WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, (void **)&_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded, rootlessHook);
+        safelyHookSymbolOnce("WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, (void **)&_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion, rootlessHook);
 #endif
 
         NSLog(@"[WAImmortal-Lite] Active spoof: network=%@ (%@), runtime=%@ (%@)", gNetworkOSVersion, gNetworkOSBuild, gRuntimeVersion, gDeviceMachine);

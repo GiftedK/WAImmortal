@@ -1,12 +1,12 @@
 # WAImmortal
 
-Rootless iOS tweak for WhatsApp that bypasses the iOS 15/16 deprecation cutoff, expiration checks, and the "iOS update required / Update your software to protect your account" warning.
+Rootless iOS tweak for WhatsApp that bypasses the iOS 15/16 deprecation cutoff, unpatched iOS 17/18 security build blocks, expiration checks, and the "iOS update required / Update your software to protect your account" warning.
 
-Works on rootless jailbreaks with ElleKit (Dopamine iOS 15.0 to 16.6.1, palera1n rootless, NathanLR) on `arm64` and `arm64e`, targeting WhatsApp and WhatsApp Business.
+Works on rootless jailbreaks with ElleKit (Dopamine iOS 15.0 to 16.6.1, Relaxin / RootHide iOS 17.0+, palera1n rootless, NathanLR) and jailed TrollStore injection on `arm64` and `arm64e`, targeting WhatsApp and WhatsApp Business.
 
 ## Editions
 
-Grab the prebuilt `.deb` (rootless jailbreak) or standalone `*_TrollStore.dylib` (for TrollFools / `cyan` injection into your own decrypted app) from the [Releases](https://github.com/teebee1337/WAImmortal/releases) page. Both `.deb` packages conflict with each other, so Sileo will swap them cleanly if you switch.
+Grab the prebuilt `.deb` (rootless jailbreak) or standalone `*_TrollStore.dylib` (for TrollFools injection into an installed app, or `cyan` injection into a decrypted IPA) from the [Releases](https://github.com/teebee1337/WAImmortal/releases) page. Both `.deb` packages conflict with each other, so Sileo will swap them cleanly if you switch.
 
 - **WAImmortal Lite** (`com.turkbro.waimmortal.lite`): just the OS/build spoofing, expiry bypass, and update banner/alert suppression. No UI changes, no settings menu.
 - **WAImmortal** (`com.turkbro.waimmortal`): everything in Lite plus in-app settings (`WhatsApp Settings -> WAImmortal Settings`, or shake to open):
@@ -18,16 +18,17 @@ Grab the prebuilt `.deb` (rootless jailbreak) or standalone `*_TrollStore.dylib`
 
 ## How the spoof works
 
-This works on any rootless-jailbroken iPhone running iOS 15.0 to 16.7.x (including iPhone 11, 12, 13, 13 Pro, and 14 on iOS 15.x/16.x). You do not need to be on the versions listed below.
+This works on rootless-jailbroken iPhones and iPads running iOS/iPadOS 15.0 to 18.x, as well as TrollStore devices on iOS 15.0 to 16.6.1, 16.7 RC, and 17.0. You do not need to be on the versions listed below.
 
-UIKit and `@available` checks stay on your real major iOS branch (`15.8.8` on iOS 15, `16.7.16` on iOS 16) so WhatsApp does not crash trying to call newer system APIs. Only what WhatsApp reports to its servers (`WASystemVersion`, `kern.osversion`, `SystemVersion.plist` build, and telemetry) is automatically spoofed to the latest patched iOS version and build for your device model:
+UIKit and `@available` checks stay safely on your real major iOS branch (`15.8.8` on iOS 15, `16.7.16` on iOS 16, and your real runtime version on iOS 17+) so WhatsApp never crashes trying to call newer system APIs. Only what WhatsApp reports to its servers (`WASystemVersion`, `WASystemVersionFromOSVersion`, `WAPBClientPayload_UserAgent`, `kern.osversion`, `SystemVersion.plist` build, and telemetry) is automatically spoofed to the latest patched iOS version and build for your device model:
 
 - iPhone 6s / 7 / SE 1 / iPod touch 7 (`iPhone8,*`, `iPhone9,*`, `iPod9,*`, `iPad5,*`) -> spoofed to WhatsApp as `iOS 15.8.8` (`19H422`)
-- iPhone 8 / X / iPad 5 (`iPhone10,*`, `iPad6,11`, `iPad6,12`) -> spoofed to WhatsApp as `iOS 16.7.16` (`20H392`)
-- iPhone XS / XR (`iPhone11,*`) -> spoofed to WhatsApp as `iOS 18.7.12` (`22H390`)
-- iPhone 11 / 12 / 13 / 14 series (`iPhone12,*`+) -> spoofed to WhatsApp as `iOS 27.2.1` (`24B156`)
+- iPhone 8 / X / iPad 5 / iPad Pro 1st gen (`iPhone10,*`, `iPad6,*`) -> spoofed to WhatsApp as `iOS 16.7.16` (`20H392`)
+- iPad 6 / iPad Pro 2nd gen (`iPad7,1` to `iPad7,6`) -> spoofed to WhatsApp as `iPadOS 17.7.10` (`21H450`)
+- iPhone XS / XR / iPad 7 (`iPhone11,*`, `iPad7,11`, `iPad7,12`) -> spoofed to WhatsApp as `iOS 18.7.12` (`22H390`)
+- iPhone 11 / 12 / 13 / 14 / 15+ series & newer iPads (`iPhone12,*`+, `iPad8,*`+) -> spoofed to WhatsApp as `iOS 27.2.1` (`24B156`)
 
-<p>
+<p align="center">
   <img src="screenshots/firmware-spoofing.jpg" alt="WAImmortal Firmware Spoofing Settings" width="320">
 </p>
 

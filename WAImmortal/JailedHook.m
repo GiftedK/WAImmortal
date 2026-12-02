@@ -108,7 +108,7 @@ static void rebind_symbols_for_image(struct rebindings_entry *rebindings,
                                      const struct mach_header *header,
                                      intptr_t slide) {
     Dl_info selfInfo;
-    if (dladdr((const void *)&waimmortal_rebind_symbols, &selfInfo) != 0 &&
+    if (dladdr((const void *)&_rebindings_head, &selfInfo) != 0 &&
         header == (const struct mach_header *)selfInfo.dli_fbase) {
         return;
     }
