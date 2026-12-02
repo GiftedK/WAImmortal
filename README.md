@@ -13,14 +13,14 @@ Grab the prebuilt `.deb` (rootless jailbreak) or standalone `*_TrollStore.dylib`
   - Anti-View-Once, Ghost Status, Freeze Last Seen, Hide Typing, No Blue Mic on voice notes
   - Manual Blue Ticks (sends read receipts only when you reply) and Anti-Revoke
   - Call Confirm, Unlimited Pinned Chats, Forward Limit Bypass
-  - Status Downloader, Voice Note Exporter, Face ID Chat Lock
-  - Hide Meta AI floating button, hide Channels/Communities tabs, move or hide Archived chats
+  - Status Downloader, Voice Note Exporter, Biometric Chat Lock (Face ID / Touch ID)
+  - Hide Meta AI floating button, hide Channels/Communities tabs, move or hide Archived chats, optional Shake to Open settings
 
 ## How the spoof works
 
 This works on rootless-jailbroken iPhones and iPads running iOS/iPadOS 15.0 to 18.x, as well as TrollStore devices on iOS 15.0 to 16.6.1, 16.7 RC, and 17.0. You do not need to be on the versions listed below.
 
-UIKit and `@available` checks stay safely on your real major iOS branch (`15.8.8` on iOS 15, `16.7.16` on iOS 16, and your real runtime version on iOS 17+) so WhatsApp never crashes trying to call newer system APIs. Only what WhatsApp reports to its servers (`WASystemVersion`, `WASystemVersionFromOSVersion`, `WAPBClientPayload_UserAgent`, `kern.osversion`, `SystemVersion.plist` build, and telemetry) is automatically spoofed to the latest patched iOS version and build for your device model:
+UIKit, `@available` checks, `METAOSBuildIsAtLeastiOSMajorVersion`, and legacy pre-iOS 17 video call camera pipelines stay safely anchored to your real major iOS branch (`15.8.8` on iOS 15, `16.7.16` on iOS 16, and your real runtime version on iOS 17+) so WhatsApp never crashes trying to call newer system APIs or flips your front camera upside down on video calls. Only what WhatsApp reports to its servers (`WASystemVersion`, `WASystemVersionFromOSVersion`, `WAPBClientPayload_UserAgent`, `kern.osversion`, `SystemVersion.plist` build, and telemetry) is automatically spoofed to the latest patched iOS version and build for your device model:
 
 - iPhone 6s / 7 / SE 1 / iPod touch 7 (`iPhone8,*`, `iPhone9,*`, `iPod9,*`, `iPad5,*`) -> spoofed to WhatsApp as `iOS 15.8.8` (`19H422`)
 - iPhone 8 / X / iPad 5 / iPad Pro 1st gen (`iPhone10,*`, `iPad6,*`) -> spoofed to WhatsApp as `iOS 16.7.16` (`20H392`)

@@ -7,6 +7,8 @@
 #include <ptrauth.h>
 #endif
 #import "../WAImmortal/JailedHook.h"
+#import "../WAImmortal/WAImmortalShared.h"
+#include <os/lock.h>
 #ifndef WAIMMORTAL_JAILED
 #include <substrate.h>
 #endif
@@ -101,65 +103,14 @@ static void waimmortal_initSpoofConfig(void) {
         }
 
         gShouldSpoofNetwork = (gRealMajor <= 27);
-        BOOL isIPadOS17Cap = ([gDeviceMachine isEqualToString:@"iPad7,1"] ||
-                              [gDeviceMachine isEqualToString:@"iPad7,2"] ||
-                              [gDeviceMachine isEqualToString:@"iPad7,3"] ||
-                              [gDeviceMachine isEqualToString:@"iPad7,4"] ||
-                              [gDeviceMachine isEqualToString:@"iPad7,5"] ||
-                              [gDeviceMachine isEqualToString:@"iPad7,6"]);
-
         if (!gShouldSpoofNetwork) {
             gNetworkOSVersion = gRuntimeVersion;
             gNetworkOSBuild = gRealBuildStr;
-        } else if ([gDeviceMachine hasPrefix:@"iPhone8,"] ||
-                   [gDeviceMachine hasPrefix:@"iPhone9,"] ||
-                   [gDeviceMachine hasPrefix:@"iPod9,"] ||
-                   [gDeviceMachine hasPrefix:@"iPad5,"]) {
-            gNetworkOSVersion = @"15.8.8";
-            gNetworkOSBuild = @"19H422";
-        } else if ([gDeviceMachine hasPrefix:@"iPhone10,"] ||
-                   [gDeviceMachine isEqualToString:@"iPad6,3"] ||
-                   [gDeviceMachine isEqualToString:@"iPad6,4"] ||
-                   [gDeviceMachine isEqualToString:@"iPad6,7"] ||
-                   [gDeviceMachine isEqualToString:@"iPad6,8"] ||
-                   [gDeviceMachine isEqualToString:@"iPad6,11"] ||
-                   [gDeviceMachine isEqualToString:@"iPad6,12"]) {
-            gNetworkOSVersion = @"16.7.16";
-            gNetworkOSBuild = @"20H392";
-        } else if (isIPadOS17Cap) {
-            gNetworkOSVersion = @"17.7.10";
-            gNetworkOSBuild = @"21H450";
-        } else if ([gDeviceMachine hasPrefix:@"iPhone11,"] ||
-                   [gDeviceMachine isEqualToString:@"iPad7,11"] ||
-                   [gDeviceMachine isEqualToString:@"iPad7,12"]) {
-            gNetworkOSVersion = @"18.7.12";
-            gNetworkOSBuild = @"22H390";
-        } else if ([gDeviceMachine hasPrefix:@"iPhone12,"] ||
-                   [gDeviceMachine hasPrefix:@"iPhone13,"] ||
-                   [gDeviceMachine hasPrefix:@"iPhone14,"] ||
-                   [gDeviceMachine hasPrefix:@"iPhone15,"] ||
-                   [gDeviceMachine hasPrefix:@"iPhone16,"] ||
-                   [gDeviceMachine hasPrefix:@"iPhone17,"] ||
-                   [gDeviceMachine hasPrefix:@"iPhone18,"] ||
-                   [gDeviceMachine hasPrefix:@"iPhone19,"] ||
-                   [gDeviceMachine hasPrefix:@"iPad8,"] ||
-                   [gDeviceMachine hasPrefix:@"iPad11,"] ||
-                   [gDeviceMachine hasPrefix:@"iPad12,"] ||
-                   [gDeviceMachine hasPrefix:@"iPad13,"] ||
-                   [gDeviceMachine hasPrefix:@"iPad14,"] ||
-                   [gDeviceMachine hasPrefix:@"iPad15,"] ||
-                   [gDeviceMachine hasPrefix:@"iPad16,"]) {
-            gNetworkOSVersion = @"27.2.1";
-            gNetworkOSBuild = @"24B156";
-        } else if (gRealMajor >= 17) {
-            gNetworkOSVersion = @"27.2.1";
-            gNetworkOSBuild = @"24B156";
-        } else if (gRealMajor == 16) {
-            gNetworkOSVersion = @"16.7.16";
-            gNetworkOSBuild = @"20H392";
         } else {
-            gNetworkOSVersion = @"15.8.8";
-            gNetworkOSBuild = @"19H422";
+            NSString *spoofVersion = nil, *spoofBuild = nil;
+            waimmortal_selectSpoofTarget(gDeviceMachine, gRealMajor, 0, &spoofVersion, &spoofBuild);
+            gNetworkOSVersion = spoofVersion;
+            gNetworkOSBuild = spoofBuild;
         }
         NSInteger spoofMajor = [gNetworkOSVersion integerValue];
         if (spoofMajor > 0 && spoofMajor < gRealMajor && gRealBuildStr.length > 0) {
@@ -508,6 +459,25 @@ static CFReadStreamRef _new_CFReadStreamCreateWithFile(CFAllocatorRef alloc, CFU
 // -------------------------------------------------------------
 // 3. UI Deprecation Warning Modal / Alert & Banner Suppression
 // -------------------------------------------------------------
+// didMoveToWindow runs for every view in the app: decide "banner-like class?" once per class.
+static CFMutableDictionaryRef gWAIBannerClassCache = NULL;
+static os_unfair_lock gWAIBannerClassLock = OS_UNFAIR_LOCK_INIT;
+
+static BOOL waimmortal_isBannerLikeClass(Class cls) {
+    if (!cls) return NO;
+    os_unfair_lock_lock(&gWAIBannerClassLock);
+    if (!gWAIBannerClassCache) gWAIBannerClassCache = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, NULL, NULL);
+    uintptr_t cached = (uintptr_t)CFDictionaryGetValue(gWAIBannerClassCache, (__bridge const void *)cls);
+    os_unfair_lock_unlock(&gWAIBannerClassLock);
+    if (cached) return cached == 2;
+    NSString *cName = NSStringFromClass(cls);
+    BOOL banner = [cName containsString:@"Banner"] || [cName containsString:@"Notice"] || [cName containsString:@"Promotion"];
+    os_unfair_lock_lock(&gWAIBannerClassLock);
+    CFDictionarySetValue(gWAIBannerClassCache, (__bridge const void *)cls, (const void *)(uintptr_t)(banner ? 2 : 1));
+    os_unfair_lock_unlock(&gWAIBannerClassLock);
+    return banner;
+}
+
 static BOOL waimmortal_viewContainsOSUpdateWarning(UIView *v, int depth) {
     if (!v || depth > 6) return NO;
     if ([v isKindOfClass:[UITableViewCell class]] ||
@@ -548,10 +518,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         [v isKindOfClass:[UINavigationBar class]]) {
         return;
     }
-    NSString *cName = NSStringFromClass([v class]);
-    if ([cName containsString:@"Banner"] ||
-        [cName containsString:@"Notice"] ||
-        [cName containsString:@"Promotion"]) {
+    if (waimmortal_isBannerLikeClass([v class])) {
         if (waimmortal_viewContainsOSUpdateWarning(v, 0)) {
             if (!v.hidden) {
                 v.hidden = YES;
@@ -576,10 +543,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 - (void)didMoveToWindow {
     %orig;
     if (!self.window) return;
-    NSString *cName = NSStringFromClass([self class]);
-    if ([cName containsString:@"Banner"] ||
-        [cName containsString:@"Notice"] ||
-        [cName containsString:@"Promotion"]) {
+    if (waimmortal_isBannerLikeClass([self class])) {
         if (!self.hidden && waimmortal_viewContainsOSUpdateWarning(self, 0)) {
             self.hidden = YES;
             self.alpha = 0.0;
@@ -599,8 +563,10 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    NSString *cName = NSStringFromClass([self class]);
-    if ([cName isEqualToString:@"WAChatListViewController"]) {
+    static Class chatListClass = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ chatListClass = NSClassFromString(@"WAChatListViewController"); });
+    if (chatListClass && [self class] == chatListClass) {
         waimmortal_scanAndHideOSUpdateBanner(self.view, 0);
     }
 }
@@ -677,6 +643,13 @@ static NSString * (*_orig_WABuildHTTPUserAgentString)(void);
 #endif
 static BOOL (*_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded)(id);
 static BOOL (*_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion)(id, void (^)(void), id);
+static BOOL (*_orig_METAOSBuildIsAtLeastiOSMajorVersion)(NSInteger);
+static BOOL (*_orig_METAOSBuildIsAtLeastiOSMajorVersion_inline)(NSInteger);
+
+static BOOL _new_METAOSBuildIsAtLeastiOSMajorVersion(NSInteger major) {
+    waimmortal_initSpoofConfig();
+    return gRealMajor >= major;
+}
 
 static NSDate *_new_FarFutureDate(void) {
     return [NSDate distantFuture];
@@ -793,6 +766,32 @@ static void waimmortal_installClientPayloadHooks(void) {
     }
 }
 
+static BOOL _new_DisableOpticCallCameraOnLegacyIOS(id receiver, SEL _cmd) {
+    return NO;
+}
+
+static void waimmortal_installLegacyCallCameraFix(void) {
+    waimmortal_initSpoofConfig();
+    if (gRealMajor >= 17) return;
+
+    Class cls = NSClassFromString(@"WAABProperties");
+    if (!cls) return;
+
+    SEL sel = NSSelectorFromString(@"enable_calling_optic_camera_ios");
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m && [cls resolveInstanceMethod:sel]) {
+        m = class_getInstanceMethod(cls, sel);
+    }
+    if (!m || method_getNumberOfArguments(m) != 2) return;
+
+    char retType[16] = {0};
+    method_getReturnType(m, retType, sizeof(retType));
+    if (retType[0] != 'B' && retType[0] != 'c') return;
+
+    method_setImplementation(m, (IMP)&_new_DisableOpticCallCameraOnLegacyIOS);
+    NSLog(@"[WAImmortal-Lite] Disabled broken pre-iOS 17 Optic call camera pipeline on iOS %ld", (long)gRealMajor);
+}
+
 typedef void (*WAHookFnPtr)(void *, void *, void **);
 
 static void safelyHookSymbolOnce(const char *name, void *replacement, void **orig, WAHookFnPtr hookFn) {
@@ -823,11 +822,10 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
 
 %ctor {
     @autoreleasepool {
-        NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
-        if ([bundleID hasSuffix:@"Extension"]) {
+        if (waimmortal_isAppExtensionProcess()) {
             return;
         }
-        NSLog(@"[WAImmortal-Lite] Initializing v1.2.4 lightweight dual-layer bypass...");
+        NSLog(@"[WAImmortal-Lite] Initializing v%s lightweight dual-layer bypass...", WAIMMORTAL_VERSION);
         waimmortal_initSpoofConfig();
         waimmortal_prepareSystemVersionSnapshot();
 
@@ -838,6 +836,7 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         }
 
         waimmortal_installClientPayloadHooks();
+        waimmortal_installLegacyCallCameraFix();
 
         _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
         _orig_sysctl = (int (*)(int *, u_int, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctl");
@@ -854,10 +853,12 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
                 {"CFPropertyListCreateWithData", (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData},
                 {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
                 {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+                {"METAOSBuildIsAtLeastiOSMajorVersion", (void *)&_new_METAOSBuildIsAtLeastiOSMajorVersion, (void **)&_orig_METAOSBuildIsAtLeastiOSMajorVersion},
                 {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
                 {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL}
             };
             waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
+            safelyHookSymbolOnce("METAOSBuildIsAtLeastiOSMajorVersion", (void *)&_new_METAOSBuildIsAtLeastiOSMajorVersion, (void **)&_orig_METAOSBuildIsAtLeastiOSMajorVersion_inline, dynMSHook);
             safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, dynMSHook);
             safelyHookSymbolOnce("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, dynMSHook);
             safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, dynMSHook);
@@ -872,6 +873,7 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
                 {"CFPropertyListCreateWithData", (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData},
                 {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
                 {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+                {"METAOSBuildIsAtLeastiOSMajorVersion", (void *)&_new_METAOSBuildIsAtLeastiOSMajorVersion, (void **)&_orig_METAOSBuildIsAtLeastiOSMajorVersion},
                 {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
                 {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
                 {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
@@ -893,11 +895,13 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
             {"CFPropertyListCreateWithData", (void *)&_new_CFPropertyListCreateWithData, (void **)&_orig_CFPropertyListCreateWithData},
             {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
             {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+            {"METAOSBuildIsAtLeastiOSMajorVersion", (void *)&_new_METAOSBuildIsAtLeastiOSMajorVersion, (void **)&_orig_METAOSBuildIsAtLeastiOSMajorVersion},
             {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
             {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL}
         };
         waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
 
+        safelyHookSymbolOnce("METAOSBuildIsAtLeastiOSMajorVersion", (void *)&_new_METAOSBuildIsAtLeastiOSMajorVersion, (void **)&_orig_METAOSBuildIsAtLeastiOSMajorVersion_inline, rootlessHook);
         safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, rootlessHook);
         safelyHookSymbolOnce("WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion, rootlessHook);
         safelyHookSymbolOnce("WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, (void **)&_orig_WADeprecatedPlatformCutOffDate, rootlessHook);

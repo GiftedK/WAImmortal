@@ -30,6 +30,7 @@ COMMON_FLAGS=(
     -Wno-unused-function
     -framework Foundation
     -framework CoreFoundation
+    -framework CoreData
     -framework UIKit
     -framework CoreGraphics
     -framework QuartzCore

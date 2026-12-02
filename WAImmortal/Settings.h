@@ -22,6 +22,7 @@
 @property (nonatomic, assign) BOOL stealthVoiceNotes;
 @property (nonatomic, assign) BOOL hideOSUpdateBanner;
 @property (nonatomic, assign) NSInteger spoofProfile; // 0=Auto (Device-Matched), 1=Safe (Same-Major)
+@property (nonatomic, assign) BOOL shakeToOpen;
 
 + (instancetype)sharedSettings;
 - (void)loadSettings;

@@ -1,7 +1,49 @@
 #import "Settings.h"
+#import "WAImmortalShared.h"
+#import <LocalAuthentication/LocalAuthentication.h>
 #include <unistd.h>
 
-#define PREFS_PATH @"/var/jb/var/mobile/Library/Preferences/com.turkbro.waimmortal.plist"
+// Settings live in their own preferences domain inside WhatsApp's container
+// (Library/Preferences/com.turkbro.waimmortal.plist) instead of WhatsApp's standardUserDefaults.
+static NSString *const kWAImmortalSuiteName = @"com.turkbro.waimmortal";
+static NSString *const kWAImmortalMigratedKey = @"_migratedFromStandardDefaults";
+// Read-only fallback for very old installs; the WhatsApp sandbox cannot write here.
+#define LEGACY_PREFS_PATH @"/var/jb/var/mobile/Library/Preferences/com.turkbro.waimmortal.plist"
+
+static NSArray<NSString *> *waimmortal_settingKeys(void) {
+    return @[@"antiViewOnce", @"anonymousStatus", @"manualBlueTicks", @"disableTyping", @"antiRevoke",
+             @"hideMetaAIButton", @"hideChannelsTab", @"hideCommunitiesTab", @"sendHaptics", @"statusDownloader",
+             @"callConfirm", @"unlimitedPinnedChats", @"bypassForwardLimit", @"voiceNoteExporter", @"lockAllChats",
+             @"archivedChatsPosition", @"freezeLastSeen", @"stealthVoiceNotes", @"hideOSUpdateBanner", @"spoofProfile",
+             @"shakeToOpen"];
+}
+
+static NSUserDefaults *waimmortal_store(void) {
+    static NSUserDefaults *store = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        store = [[NSUserDefaults alloc] initWithSuiteName:kWAImmortalSuiteName] ?: [NSUserDefaults standardUserDefaults];
+    });
+    return store;
+}
+
+// One-time move of values written by 1.2.4 and older into the dedicated domain.
+static void waimmortal_migrateLegacySettings(void) {
+    NSUserDefaults *store = waimmortal_store();
+    NSUserDefaults *standard = [NSUserDefaults standardUserDefaults];
+    if (store == standard || [store boolForKey:kWAImmortalMigratedKey]) return;
+    NSDictionary *legacyPlist = (access("/var/jb", F_OK) == 0) ? [NSDictionary dictionaryWithContentsOfFile:LEGACY_PREFS_PATH] : nil;
+    for (NSString *key in waimmortal_settingKeys()) {
+        id value = [standard objectForKey:key] ?: legacyPlist[key];
+        if (value && [store objectForKey:key] == nil) {
+            [store setObject:value forKey:key];
+        }
+        if ([standard objectForKey:key] != nil) {
+            [standard removeObjectForKey:key];
+        }
+    }
+    [store setBool:YES forKey:kWAImmortalMigratedKey];
+}
 
 @implementation WAImmortalSettings
 
@@ -16,8 +58,9 @@
 }
 
 - (void)loadSettings {
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSDictionary *plist = (access("/var/jb", F_OK) == 0) ? [NSDictionary dictionaryWithContentsOfFile:PREFS_PATH] : nil;
+    waimmortal_migrateLegacySettings();
+    NSUserDefaults *defaults = waimmortal_store();
+    NSDictionary *plist = nil;
 
     // Read with smart defaults (mostly enabled for privacy/anti-expiry features)
     self.antiViewOnce = [self boolForKey:@"antiViewOnce" defaults:defaults plist:plist defaultVal:YES];
@@ -40,6 +83,7 @@
     self.stealthVoiceNotes = [self boolForKey:@"stealthVoiceNotes" defaults:defaults plist:plist defaultVal:YES];
     self.hideOSUpdateBanner = [self boolForKey:@"hideOSUpdateBanner" defaults:defaults plist:plist defaultVal:YES];
     self.spoofProfile = [self integerForKey:@"spoofProfile" defaults:defaults plist:plist defaultVal:0];
+    self.shakeToOpen = [self boolForKey:@"shakeToOpen" defaults:defaults plist:plist defaultVal:YES];
 }
 
 - (NSInteger)integerForKey:(NSString *)key defaults:(NSUserDefaults *)defaults plist:(NSDictionary *)plist defaultVal:(NSInteger)defaultVal {
@@ -63,7 +107,7 @@
 }
 
 - (void)saveSettings {
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSUserDefaults *defaults = waimmortal_store();
     [defaults setBool:self.antiViewOnce forKey:@"antiViewOnce"];
     [defaults setBool:self.anonymousStatus forKey:@"anonymousStatus"];
     [defaults setBool:self.manualBlueTicks forKey:@"manualBlueTicks"];
@@ -84,39 +128,7 @@
     [defaults setBool:self.stealthVoiceNotes forKey:@"stealthVoiceNotes"];
     [defaults setBool:self.hideOSUpdateBanner forKey:@"hideOSUpdateBanner"];
     [defaults setInteger:self.spoofProfile forKey:@"spoofProfile"];
-    [defaults synchronize];
-
-    if (access("/var/jb", F_OK) != 0) {
-        return;
-    }
-
-    // Ensure preferences directory exists
-    NSString *prefsDir = [PREFS_PATH stringByDeletingLastPathComponent];
-    [[NSFileManager defaultManager] createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
-
-    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:PREFS_PATH] ?: [NSMutableDictionary dictionary];
-    dict[@"antiViewOnce"] = @(self.antiViewOnce);
-    dict[@"anonymousStatus"] = @(self.anonymousStatus);
-    dict[@"manualBlueTicks"] = @(self.manualBlueTicks);
-    dict[@"disableTyping"] = @(self.disableTyping);
-    dict[@"antiRevoke"] = @(self.antiRevoke);
-    dict[@"hideMetaAIButton"] = @(self.hideMetaAIButton);
-    dict[@"hideChannelsTab"] = @(self.hideChannelsTab);
-    dict[@"hideCommunitiesTab"] = @(self.hideCommunitiesTab);
-    dict[@"sendHaptics"] = @(self.sendHaptics);
-    dict[@"statusDownloader"] = @(self.statusDownloader);
-    dict[@"callConfirm"] = @(self.callConfirm);
-    dict[@"unlimitedPinnedChats"] = @(self.unlimitedPinnedChats);
-    dict[@"bypassForwardLimit"] = @(self.bypassForwardLimit);
-    dict[@"voiceNoteExporter"] = @(self.voiceNoteExporter);
-    dict[@"lockAllChats"] = @(self.lockAllChats);
-    dict[@"archivedChatsPosition"] = @(self.archivedChatsPosition);
-    dict[@"freezeLastSeen"] = @(self.freezeLastSeen);
-    dict[@"stealthVoiceNotes"] = @(self.stealthVoiceNotes);
-    dict[@"hideOSUpdateBanner"] = @(self.hideOSUpdateBanner);
-    dict[@"spoofProfile"] = @(self.spoofProfile);
-
-    [dict writeToFile:PREFS_PATH atomically:YES];
+    [defaults setBool:self.shakeToOpen forKey:@"shakeToOpen"];
 }
 
 @end
@@ -160,11 +172,11 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
-        case 0: return @"Manual Blue Ticks only dispatches read receipts once you actually send a reply in that chat.";
+        case 0: return @"Manual Blue Ticks only dispatches read receipts once you actually send a reply in that chat. Freeze Last Seen can also stop WhatsApp from showing you other people's online status.";
         case 1: return @"Call Confirm prevents accidental calls. Unlimited Pins & Forward Bypass remove arbitrary client caps.";
-        case 2: return @"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact.";
+        case 2: return @"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact. With Shake to Open off, use the shield button in WhatsApp Settings.";
         case 3: return @"Voice Note Exporter enables native Save / Share on voice memos to export them directly to Files.";
-        case 4: return @"Auto matches your hardware to the latest Apple-patched iOS & build for WhatsApp's servers while keeping UIKit runtime checks safely on your real major iOS. Restart WhatsApp after changing Spoof Profile.";
+        case 4: return [NSString stringWithFormat:@"Auto matches your hardware to the latest Apple-patched iOS & build for WhatsApp's servers while keeping UIKit runtime checks safely on your real major iOS. Restart WhatsApp after changing Spoof Profile.\n\nWAImmortal %s", WAIMMORTAL_VERSION];
         default: return @"";
     }
 }
@@ -173,11 +185,25 @@
     switch (section) {
         case 0: return 7;
         case 1: return 4;
-        case 2: return 5;
+        case 2: return 6;
         case 3: return 2;
         case 4: return 3;
         default: return 0;
     }
+}
+
+- (NSString *)biometryName {
+    static NSString *name = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        LAContext *ctx = [[LAContext alloc] init];
+        name = @"Passcode";
+        if ([ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:nil]) {
+            if (ctx.biometryType == LABiometryTypeFaceID) name = @"Face ID";
+            else if (ctx.biometryType == LABiometryTypeTouchID) name = @"Touch ID";
+        }
+    });
+    return name;
 }
 
 - (UISwitch *)makeToggleWithTag:(NSInteger)tag isOn:(BOOL)isOn {
@@ -272,8 +298,8 @@
                 cell.accessoryView = [self makeToggleWithTag:402 isOn:s.bypassForwardLimit];
                 break;
             case 3:
-                cell.textLabel.text = @"Lock All Chats (Face ID)";
-                cell.detailTextLabel.text = @"Require Face ID when opening any conversation";
+                cell.textLabel.text = [NSString stringWithFormat:@"Lock All Chats (%@)", [self biometryName]];
+                cell.detailTextLabel.text = [NSString stringWithFormat:@"Require %@ when opening any conversation", [self biometryName]];
                 cell.accessoryView = [self makeToggleWithTag:404 isOn:s.lockAllChats];
                 break;
         }
@@ -306,6 +332,11 @@
                 cell.textLabel.text = @"Haptic Feedback on Send";
                 cell.detailTextLabel.text = @"Tactile vibration when dispatching messages";
                 cell.accessoryView = [self makeToggleWithTag:203 isOn:s.sendHaptics];
+                break;
+            case 5:
+                cell.textLabel.text = @"Shake to Open Settings";
+                cell.detailTextLabel.text = @"Shake anywhere in WhatsApp to open this menu (ignored while typing)";
+                cell.accessoryView = [self makeToggleWithTag:204 isOn:s.shakeToOpen];
                 break;
         }
     } else if (indexPath.section == 3) {
@@ -366,6 +397,7 @@
         case 201: s.hideChannelsTab = sender.isOn; break;
         case 202: s.hideCommunitiesTab = sender.isOn; break;
         case 203: s.sendHaptics = sender.isOn; break;
+        case 204: s.shakeToOpen = sender.isOn; break;
         case 300: s.voiceNoteExporter = sender.isOn; break;
         case 301: s.statusDownloader = sender.isOn; break;
         case 400: s.callConfirm = sender.isOn; break;
