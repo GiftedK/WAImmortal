@@ -1,6 +1,6 @@
 Package: com.turkbro.waimmortal
 Name: WAImmortal
-Version: 1.3.3.7
+Version: 1.3.3.7-1
 Architecture: iphoneos-arm64
 Description: All-in-one bypass for WhatsApp iOS version deprecation, security build blocks, expiry & full enhancement suite for rootless jailbreaks (iOS 15-18)
 Maintainer: turkbro

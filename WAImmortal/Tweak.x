@@ -25,6 +25,7 @@
 #include <os/lock.h>
 #import "Settings.h"
 #import "WAImmortalShared.h"
+#import "WABannerHelpers.h"
 
 static NSInteger waimmortal_configuredProfile(void) { return [WAImmortalSettings sharedSettings].spoofProfile; }
 #import "WAVersionRuntime.h"
@@ -181,6 +182,7 @@ static NSData *gSystemVersionSnapshotData;
 static char gSystemVersionSnapshotCStr[PATH_MAX] = {0};
 
 static FILE *(*_orig_fopen)(const char *, const char *) = NULL;
+static FILE *(*_orig_fopen_darwin_extsn)(const char *, const char *) = NULL;
 static CFReadStreamRef (*_orig_CFReadStreamCreateWithFile)(CFAllocatorRef, CFURLRef) = NULL;
 
 static BOOL waimmortal_isSystemVersionPath(id pathOrURL) {
@@ -237,15 +239,24 @@ static void waimmortal_prepareSystemVersionSnapshot(void) {
     }
 }
 
-static FILE *_new_fopen(const char *path, const char *mode) {
+static FILE *waimmortal_redirectFopen(const char *path, const char *mode, FILE *(*origFn)(const char *, const char *)) {
+    FILE *(*fn)(const char *, const char *) = origFn ?: fopen;
     if (gSystemVersionSnapshotCStr[0] != '\0' && path && mode && mode[0] == 'r' && !strchr(mode, '+')) {
         if (strcmp(path, "/System/Library/CoreServices/SystemVersion.plist") == 0 ||
             strcmp(path, "/System/Library/CoreServices//SystemVersion.plist") == 0) {
-            FILE *file = (_orig_fopen ?: fopen)(gSystemVersionSnapshotCStr, mode);
+            FILE *file = fn(gSystemVersionSnapshotCStr, mode);
             if (file) return file;
         }
     }
-    return (_orig_fopen ?: fopen)(path, mode);
+    return fn(path, mode);
+}
+
+static FILE *_new_fopen(const char *path, const char *mode) {
+    return waimmortal_redirectFopen(path, mode, _orig_fopen);
+}
+
+static FILE *_new_fopen_darwin_extsn(const char *path, const char *mode) {
+    return waimmortal_redirectFopen(path, mode, _orig_fopen_darwin_extsn ?: _orig_fopen);
 }
 
 static CFReadStreamRef _new_CFReadStreamCreateWithFile(CFAllocatorRef alloc, CFURLRef url) {
@@ -1026,58 +1037,48 @@ static void scanAndHideMetaAI(UIView *v, int depth) {
     }
 }
 
-static BOOL waimmortal_viewContainsOSUpdateWarning(UIView *v, int depth) {
-    if (!v || depth > 6) return NO;
-    if ([v isKindOfClass:[UITableViewCell class]] ||
-        [v isKindOfClass:[UITableView class]] ||
-        [v isKindOfClass:[UITabBar class]] ||
-        [v isKindOfClass:[UINavigationBar class]]) {
-        return NO;
+static void waimmortal_collapseBannerView(UIView *v) {
+    if (!v.hidden || v.alpha > 0.01f || v.userInteractionEnabled) {
+        v.hidden = YES;
+        v.alpha = 0.0;
+        v.userInteractionEnabled = NO;
     }
-    NSString *text = nil;
-    if ([v isKindOfClass:[UILabel class]]) {
-        text = ((UILabel *)v).text;
-    } else if ([v isKindOfClass:[UITextView class]]) {
-        text = ((UITextView *)v).text;
+    CGRect f = v.frame;
+    if (f.size.height > 0.5f) {
+        f.size.height = 0.0;
+        v.frame = f;
     }
-    if (text && text.length > 0) {
-        if ([text localizedCaseInsensitiveContainsString:@"iOS update required"] ||
-            [text localizedCaseInsensitiveContainsString:@"Update your software to protect your account"] ||
-            [text localizedCaseInsensitiveContainsString:@"software to log back in"] ||
-            [text localizedCaseInsensitiveContainsString:@"Update your phone's software"] ||
-            [text localizedCaseInsensitiveContainsString:@"Update your phone to a newer version of iOS"] ||
-            [text localizedCaseInsensitiveContainsString:@"stop supporting this version of iOS"]) {
-            return YES;
-        }
-    }
-    for (UIView *sub in v.subviews) {
-        if (waimmortal_viewContainsOSUpdateWarning(sub, depth + 1)) {
-            return YES;
-        }
-    }
-    return NO;
 }
 
 static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
-    if (!v || depth > 6) return;
-    if ([v isKindOfClass:[UITableViewCell class]] ||
-        [v isKindOfClass:[UITableView class]] ||
-        [v isKindOfClass:[UITabBar class]] ||
+    if (!v || depth > 8) return;
+    if ([v isKindOfClass:[UITabBar class]] ||
         [v isKindOfClass:[UINavigationBar class]]) {
         return;
     }
-    if (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) {
-        if (waimmortal_viewContainsOSUpdateWarning(v, 0)) {
-            if (!v.hidden) {
-                v.hidden = YES;
-                v.alpha = 0.0;
-                v.userInteractionEnabled = NO;
-                CGRect f = v.frame;
-                if (f.size.height > 0.5f) {
-                    f.size.height = 0.0;
-                    v.frame = f;
-                }
+    if ([v isKindOfClass:[UITableView class]]) {
+        UITableView *tv = (UITableView *)v;
+        if (tv.tableHeaderView && waimmortal_bannerViewContainsOSUpdateWarning(tv.tableHeaderView, 0, YES)) {
+            waimmortal_collapseBannerView(tv.tableHeaderView);
+        }
+        for (UITableViewCell *cell in tv.visibleCells) {
+            if ((waimmortal_classFlags([cell class]) & kWAIClassFlagBanner) &&
+                waimmortal_bannerViewContainsOSUpdateWarning(cell, 0, YES)) {
+                waimmortal_collapseBannerView(cell);
             }
+        }
+        return;
+    }
+    if ([v isKindOfClass:[UITableViewCell class]]) {
+        if ((waimmortal_classFlags([v class]) & kWAIClassFlagBanner) &&
+            waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
+            waimmortal_collapseBannerView(v);
+        }
+        return;
+    }
+    if (waimmortal_classFlags([v class]) & kWAIClassFlagBanner) {
+        if (waimmortal_bannerViewContainsOSUpdateWarning(v, 0, YES)) {
+            waimmortal_collapseBannerView(v);
             return;
         }
     }
@@ -1097,15 +1098,8 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
     if (!(flags & (kWAIClassFlagBanner | kWAIClassFlagMetaAI))) return;
 
     if (s.hideOSUpdateBanner && (flags & kWAIClassFlagBanner)) {
-        if (!self.hidden && waimmortal_viewContainsOSUpdateWarning(self, 0)) {
-            self.hidden = YES;
-            self.alpha = 0.0;
-            self.userInteractionEnabled = NO;
-            CGRect f = self.frame;
-            if (f.size.height > 0.5f) {
-                f.size.height = 0.0;
-                self.frame = f;
-            }
+        if (!self.hidden && waimmortal_bannerViewContainsOSUpdateWarning(self, 0, YES)) {
+            waimmortal_collapseBannerView(self);
         }
     }
     if (s.hideMetaAIButton && (flags & kWAIClassFlagMetaAI)) {
@@ -1117,6 +1111,111 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
             p = p.superview;
         }
         waimmortal_hideViewCompletely(self);
+    }
+}
+
+%end
+
+%hook QPWhatsAppOSVersionFilter
+
+- (BOOL)version:(NSString *)minVersion isSmallerThanOrEqualTo:(NSString *)currentVersion {
+    waimmortal_initSpoofConfig();
+    if (gShouldSpoofNetwork && gNetworkOSVersion.length > 0 && [currentVersion isKindOfClass:[NSString class]]) {
+        NSString *majorMinor = [NSString stringWithFormat:@"%ld.%ld", (long)gRealMajor, (long)gRealMinor];
+        if ((gRealVersionStr.length > 0 && [currentVersion isEqualToString:gRealVersionStr]) ||
+            [currentVersion isEqualToString:majorMinor]) {
+            return %orig(minVersion, gNetworkOSVersion);
+        }
+    }
+    return %orig(minVersion, currentVersion);
+}
+
+%end
+
+%hook WADeprecationBanner
+
+- (BOOL)isEligible {
+    if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+%hook WAQuickPromotionsManager
+
+- (NSArray *)getPromotionsOrderedByPriorityForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
+    NSArray *res = %orig(surfaceID, triggerID);
+    if (![WAImmortalSettings sharedSettings].hideOSUpdateBanner) return res;
+    return waimmortal_filterOSUpdatePromotions(res);
+}
+
+- (id)chooseBestPromotionForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
+    id promo = %orig(surfaceID, triggerID);
+    if (promo && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
+        waimmortal_isOSUpdateQuickPromotion(promo)) {
+        return nil;
+    }
+    return promo;
+}
+
+- (id)chooseBestPromotionForSurfaceID:(id)surfaceID triggerID:(id)triggerID orderedPromotions:(NSArray *)orderedPromotions {
+    NSArray *input = orderedPromotions;
+    if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner) {
+        input = waimmortal_filterOSUpdatePromotions(orderedPromotions);
+    }
+    id promo = %orig(surfaceID, triggerID, input);
+    if (promo && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
+        waimmortal_isOSUpdateQuickPromotion(promo)) {
+        return nil;
+    }
+    return promo;
+}
+
+- (NSArray *)getAllEligiblePromotionsForSurfaceID:(id)surfaceID triggerID:(id)triggerID {
+    NSArray *res = %orig(surfaceID, triggerID);
+    if (![WAImmortalSettings sharedSettings].hideOSUpdateBanner) return res;
+    return waimmortal_filterOSUpdatePromotions(res);
+}
+
+%end
+
+%hook WABannersManager
+
+- (id)eligibleBannerCell {
+    id cell = %orig;
+    if (cell && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
+        [cell isKindOfClass:[UIView class]] &&
+        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
+        return nil;
+    }
+    return cell;
+}
+
+- (id)eligibleBannerCellCopy {
+    id cell = %orig;
+    if (cell && [WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
+        [cell isKindOfClass:[UIView class]] &&
+        waimmortal_bannerViewContainsOSUpdateWarning((UIView *)cell, 0, YES)) {
+        return nil;
+    }
+    return cell;
+}
+
+%end
+
+@interface WDSBanner : UIView
+@end
+
+%hook WDSBanner
+
+- (void)layoutSubviews {
+    %orig;
+    if ([WAImmortalSettings sharedSettings].hideOSUpdateBanner &&
+        !self.hidden &&
+        waimmortal_bannerViewContainsOSUpdateWarning(self, 0, YES)) {
+        waimmortal_collapseBannerView(self);
     }
 }
 
@@ -1173,16 +1272,7 @@ static void waimmortal_scanAndHideOSUpdateBanner(UIView *v, int depth) {
         if ([viewControllerToPresent isKindOfClass:[UIAlertController class]]) {
             UIAlertController *alert = (UIAlertController *)viewControllerToPresent;
             NSString *combined = [NSString stringWithFormat:@"%@ %@", alert.title ?: @"", alert.message ?: @""];
-            if ([combined localizedCaseInsensitiveContainsString:@"Update to the latest version of iOS"] ||
-                [combined localizedCaseInsensitiveContainsString:@"stop supporting this version of iOS"] ||
-                [combined localizedCaseInsensitiveContainsString:@"unsupported version of iOS"] ||
-                [combined localizedCaseInsensitiveContainsString:@"WhatsApp will stop supporting"] ||
-                [combined localizedCaseInsensitiveContainsString:@"Update your software to protect your account"] ||
-                [combined localizedCaseInsensitiveContainsString:@"software to log back in"] ||
-                [combined localizedCaseInsensitiveContainsString:@"Update your phone's software"] ||
-                [combined localizedCaseInsensitiveContainsString:@"Update your phone to a newer version of iOS"] ||
-                [combined localizedCaseInsensitiveContainsString:@"iOS update required"] ||
-                [combined localizedCaseInsensitiveContainsString:@"no longer supports your phone"]) {
+            if (waimmortal_textIsOSUpdateWarning(combined)) {
                 if (completion) completion();
                 return;
             }
@@ -2705,9 +2795,7 @@ static NSDate * (*_orig_WAAppExpirationDate)(void);
 static BOOL (*_orig_WAIsAfterDeprecatedPlatformCutoffDate)(void);
 static NSString * (*_orig_WASystemVersion)(void);
 static NSString * (*_orig_WASystemVersionFromOSVersion)(NSOperatingSystemVersion);
-#ifdef WAIMMORTAL_JAILED
 static NSString * (*_orig_WABuildHTTPUserAgentString)(void);
-#endif
 static BOOL (*_orig_WAPresentDeviceNotSupportedAlertViewIfNeeded)(id);
 static BOOL (*_orig_WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion)(id, void (^)(void), id);
 static NSDate *_new_FarFutureDate(void) {
@@ -2747,7 +2835,6 @@ static NSString *_new_WASystemVersionFromOSVersion(NSOperatingSystemVersion vers
             (long)version.majorVersion, (long)version.minorVersion];
 }
 
-#ifdef WAIMMORTAL_JAILED
 static NSString *_new_WABuildHTTPUserAgentString(void) {
     NSString *ua = _orig_WABuildHTTPUserAgentString ? _orig_WABuildHTTPUserAgentString() : nil;
     waimmortal_initSpoofConfig();
@@ -2764,7 +2851,6 @@ static NSString *_new_WABuildHTTPUserAgentString(void) {
     }
     return ua;
 }
-#endif
 
 static BOOL _new_PresentDeviceNotSupported(id arg0) {
     return NO;
@@ -2905,7 +2991,9 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
         _orig_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname");
         _orig_sysctl = (int (*)(int *, u_int, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctl");
         _orig_fopen = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen");
+        _orig_fopen_darwin_extsn = (FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, "fopen$DARWIN_EXTSN") ?: _orig_fopen;
         _orig_CFReadStreamCreateWithFile = (CFReadStreamRef (*)(CFAllocatorRef, CFURLRef))dlsym(RTLD_NEXT, "CFReadStreamCreateWithFile");
+        _orig_WABuildHTTPUserAgentString = (NSString *(*)(void))dlsym(RTLD_DEFAULT, "WABuildHTTPUserAgentString");
 
 #ifdef WAIMMORTAL_JAILED
         WAHookFnPtr dynMSHook = (WAHookFnPtr)dlsym(RTLD_DEFAULT, "MSHookFunction");
@@ -2914,9 +3002,16 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
                 {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
                 {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
                 {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+                {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
                 {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+                {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
+                {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
+                {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
                 {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
-                {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL}
+                {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
+                {"WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL},
+                {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL},
+                {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL}
             };
             waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
             safelyHookSymbolOnce("WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion, dynMSHook);
@@ -2931,6 +3026,7 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
                 {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
                 {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
                 {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+                {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
                 {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
                 {"WASystemVersion", (void *)&_new_WASystemVersion, (void **)&_orig_WASystemVersion},
                 {"WASystemVersionFromOSVersion", (void *)&_new_WASystemVersionFromOSVersion, (void **)&_orig_WASystemVersionFromOSVersion},
@@ -2951,9 +3047,16 @@ static void safelyHookSymbolOnce(const char *name, void *replacement, void **ori
             {"sysctlbyname", (void *)&_new_sysctlbyname, (void **)&_orig_sysctlbyname},
             {"sysctl", (void *)&_new_sysctl, (void **)&_orig_sysctl},
             {"fopen", (void *)&_new_fopen, (void **)&_orig_fopen},
+            {"fopen$DARWIN_EXTSN", (void *)&_new_fopen_darwin_extsn, (void **)&_orig_fopen_darwin_extsn},
             {"CFReadStreamCreateWithFile", (void *)&_new_CFReadStreamCreateWithFile, (void **)&_orig_CFReadStreamCreateWithFile},
+            {"WABuildHTTPUserAgentString", (void *)&_new_WABuildHTTPUserAgentString, (void **)&_orig_WABuildHTTPUserAgentString},
+            {"WADeprecatedPlatformCutOffDate", (void *)&_new_FarFutureDate, NULL},
+            {"WAIsAfterDeprecatedPlatformCutoffDate", (void *)&_new_ReturnNO, NULL},
             {"WAIsPlatformDeprecated", (void *)&_new_ReturnNO, NULL},
-            {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL}
+            {"WAShouldShowPlatformDeprecationNags", (void *)&_new_ReturnNO, NULL},
+            {"WAAppExpirationDate", (void *)&_new_FarFutureDate, NULL},
+            {"WAPresentDeviceNotSupportedAlertViewIfNeeded", (void *)&_new_PresentDeviceNotSupported, NULL},
+            {"WAPresentJailbrokenDeviceNotSupportedAlertViewIfNeededWithCompletion", (void *)&_new_PresentJailbrokenNotSupported, NULL}
         };
         waimmortal_rebind_symbols(cRebindings, sizeof(cRebindings) / sizeof(cRebindings[0]));
 

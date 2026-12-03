@@ -3,7 +3,7 @@
 #pragma once
 #import <Foundation/Foundation.h>
 
-#define WAIMMORTAL_VERSION "1.3.3.7"
+#define WAIMMORTAL_VERSION "1.3.3.7-1"
 
 static inline BOOL waimmortal_machineMatches(NSString *machine, NSArray<NSString *> *prefixes, NSArray<NSString *> *exact) {
     for (NSString *p in prefixes) {

@@ -91,7 +91,11 @@ static void perform_rebinding_with_section(struct rebindings_entry *rebindings,
                     }
                     vm_address_t page = trunc_page((vm_address_t)&indirect_symbol_bindings[i]);
                     kern_return_t kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
-                                                  VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                                                  VM_PROT_READ | VM_PROT_WRITE);
+                    if (kr != KERN_SUCCESS) {
+                        kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+                                        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                    }
                     if (kr == KERN_SUCCESS) {
                         indirect_symbol_bindings[i] = cur->rebindings[j].replacement;
                     }
