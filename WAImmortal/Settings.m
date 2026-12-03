@@ -176,7 +176,7 @@ static void waimmortal_migrateLegacySettings(void) {
         case 1: return @"Call Confirm prevents accidental calls. Unlimited Pins & Forward Bypass remove arbitrary client caps.";
         case 2: return @"Hiding the Meta AI button leaves the regular Meta AI chat entry in your chats list intact. With Shake to Open off, use the shield button in WhatsApp Settings.";
         case 3: return @"Voice Note Exporter enables native Save / Share on voice memos to export them directly to Files.";
-        case 4: return [NSString stringWithFormat:@"Auto matches your hardware to the latest Apple-patched iOS & build for WhatsApp's servers while keeping UIKit runtime checks safely on your real major iOS. Restart WhatsApp after changing Spoof Profile.\n\nWAImmortal %s", WAIMMORTAL_VERSION];
+        case 4: return [NSString stringWithFormat:@"Auto matches your hardware to the latest Apple-patched iOS & build for WhatsApp's servers while keeping runtime checks on your installed iOS version. Restart WhatsApp after changing Spoof Profile.\n\nWAImmortal %s", WAIMMORTAL_VERSION];
         default: return @"";
     }
 }
@@ -367,7 +367,7 @@ static void waimmortal_migrateLegacySettings(void) {
                 break;
             case 1:
                 cell.textLabel.text = @"Spoof Profile";
-                cell.detailTextLabel.text = @"Auto (device-matched) or Safe (same-major)";
+                cell.detailTextLabel.text = @"Auto (device-matched) or Safe (same-major). Applies after relaunch.";
                 cell.accessoryView = [self makeCompactSegmentedWithItems:@[@"Auto", @"Safe"]
                                                                 selected:(s.spoofProfile == 1) ? 1 : 0
                                                                   action:@selector(spoofProfileChanged:)];
@@ -381,6 +381,47 @@ static void waimmortal_migrateLegacySettings(void) {
     }
 
     return cell;
+}
+
+- (void)changeChatLock:(UISwitch *)sender {
+    WAImmortalSettings *settings = [WAImmortalSettings sharedSettings];
+    BOOL enabling = sender.isOn;
+    LAContext *context = [[LAContext alloc] init];
+    NSError *error = nil;
+    if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&error]) {
+        if (!enabling && error && error.code == LAErrorPasscodeNotSet) {
+            settings.lockAllChats = NO;
+            [settings saveSettings];
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+            return;
+        }
+        [sender setOn:settings.lockAllChats animated:YES];
+        NSString *message = error.code == LAErrorPasscodeNotSet ? @"Set a device passcode in iOS Settings first." : error.localizedDescription;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Chat Lock" message:message preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    if (enabling) {
+        settings.lockAllChats = YES;
+        [settings saveSettings];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+        return;
+    }
+    [sender setOn:YES animated:NO];
+    sender.enabled = NO;
+    [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:@"Turn off Lock All Chats"
+                      reply:^(BOOL success, NSError *authError) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            sender.enabled = YES;
+            if (success) {
+                settings.lockAllChats = NO;
+                [settings saveSettings];
+                [sender setOn:NO animated:YES];
+                [[NSNotificationCenter defaultCenter] postNotificationName:@"WAImmortalSettingsChangedNotification" object:nil];
+            }
+        });
+    }];
 }
 
 - (void)switchChanged:(UISwitch *)sender {
@@ -403,7 +444,7 @@ static void waimmortal_migrateLegacySettings(void) {
         case 400: s.callConfirm = sender.isOn; break;
         case 401: s.unlimitedPinnedChats = sender.isOn; break;
         case 402: s.bypassForwardLimit = sender.isOn; break;
-        case 404: s.lockAllChats = sender.isOn; break;
+        case 404: [self changeChatLock:sender]; return;
         case 500: s.hideOSUpdateBanner = sender.isOn; break;
     }
     [s saveSettings];
